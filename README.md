@@ -1,118 +1,176 @@
 # IncidentPilot
 
-An AI on-call agent for backend services. Give it a production log and the service's git repository and it:
+**An AI on-call agent for backend incidents.** You give it the error log of a failing service. The agent:
 
-1. **Reads the logs** and groups the errors by root cause (Log Analyzer skill)
-2. **Checks the database** read-only to see which data is affected (DB Query skill)
-3. **Finds the commit** that most likely introduced the bug, by reading the git history and diffs
-4. **Writes a root cause analysis** with evidence and a suggested fix, which a person reviews, edits and approves or rejects
+1. analyzes the logs (Log Analyzer skill),
+2. checks the database for affected records (DB Query skill, read-only),
+3. finds the recent git commit that most likely caused the error,
+4. drafts a root cause analysis (RCA) with a suggested fix.
 
-The agent only reads. It never changes the database, the repository or the code; the suggested patch is applied by a human after approval, or not at all.
+A human then reviews it and approves or rejects it. Reports go out by email: drafts to the reviewers, approved reports to the team.
+
+It works with **Claude or OpenAI** (or any OpenAI-compatible model server), selected by one environment variable.
+
+```text
+$ incidentpilot analyze --service demo-orders-service --log logs/demo-orders-service.log --title "Checkout failing"
+Investigating with anthropic claude-opus-5-5 (up to 10 tool calls)...
+
+Root cause (90% confidence): applyDiscount now dereferences the discount code without a null check ...
+Most likely commit: 266aa1d316 "Normalize discount codes and round discounted totals" by Priya Sharma
+
+Draft report: rca/20261208-101500-checkout-failing/report.md
+Emailed to reviewers: oncall@example.com
+Review it, then: incidentpilot approve rca/20261208-101500-checkout-failing --by <name>   (or reject)
+```
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    U[Engineer] -->|log file + repo| CLI[incidentpilot analyze]
-    CLI --> A{Claude agent<br/>tool loop}
-    A -->|analyze_logs / search_logs| L[Log Analyzer skill]
-    A -->|query_database| D[(MongoDB<br/>read-only)]
-    A -->|find_commits / get_commit_diff| G[(Git repo<br/>read-only)]
-    A -->|RCA JSON, validated| R[rca/&lt;id&gt;/report.md<br/>Status: DRAFT]
-    R --> H[Engineer reviews and edits]
-    H -->|approve / reject| R2[Status: APPROVED or REJECTED]
+    U[Engineer] -- "analyze --service X --log file" --> W[Workflow]
+    W --> A{{Agent loop<br/>Claude or OpenAI}}
+    A -- load_skill / run_skill_script --> S1[log-analyzer skill]
+    A -- load_skill / run_skill_script --> S2[db-query skill<br/>read-only MongoDB]
+    A -- find_commits / get_commit_diff --> G[(Git history)]
+    A -- submit_rca --> V[Validate RCA<br/>commits must exist]
+    V --> R[report.md + investigation.json<br/>status DRAFT]
+    R -- email --> RV[Reviewers]
+    RV -- "approve / reject" --> R
+    R -- approved: email --> T[Team]
 ```
 
-Claude decides which skill to call next, reads the results, and calls more until it has enough evidence. A typical investigation:
-analyze the logs → find the commits that touched the stack-trace files before the errors started → read the
-plausible diffs → query the database to confirm the trigger and size the impact → write the RCA.
+- **The model drives the investigation.** It decides which skill to use, which queries to run and which diffs to read, and when it has enough evidence.
+- **The code enforces the rules.** The model is not trusted with these:
+  - a hard tool-call budget;
+  - read-only tools only;
+  - schema validation of the RCA;
+  - every blamed commit must exist in git (one corrective retry);
+  - a full audit trail of every tool call.
+- **Nothing is applied automatically.** The fix is a suggestion in the report. A person edits the report, then approves or rejects it.
 
-| Part | File | What it does |
-|---|---|---|
-| Log Analyzer skill | [log_analyzer.py](incidentpilot/log_analyzer.py) | Parses Spring Boot / Logback text and JSON logs. Groups errors by *exception type + top 3 application stack frames*, ignoring framework frames and normalizing ids and line numbers, so the same bug from different requests forms one group. |
-| DB Query skill | [db_query.py](incidentpilot/db_query.py) | Read-only MongoDB queries with an allowlist of collections, refusal of writes and `$where` / `$lookup`, max 50 documents, 5 s timeout, and masking of sensitive fields (email, phone, token...). |
-| Git tools | [git_tools.py](incidentpilot/git_tools.py) | Commits in a time window that touched given files, and their diffs. Only repositories under `repos/`. |
-| Agent | [agent.py](incidentpilot/agent.py) | The Claude tool loop, tool budget, audit trail and RCA validation. |
-| Report + review | [report.py](incidentpilot/report.py) | Writes `report.md` + `investigation.json`; `approve` / `reject` record the human decision. |
-| Evaluation | [eval/run.py](eval/run.py) | Accuracy on 10 incidents with known culprit commits. |
+### Skills
 
-## Guardrails
+The two capabilities are [agent skills](skills/): folders holding a `SKILL.md` (front matter plus instructions) and scripts, the same format Claude Code uses.
 
-| Risk | Guardrail |
+The agent works in three steps:
+
+1. It first sees only each skill's name and description.
+2. It loads the full instructions with `load_skill` when it decides a skill is relevant.
+3. It runs the skill's scripts with `run_skill_script`.
+
+| Skill | What it does |
 |---|---|
-| Agent changes data | DB skill only runs `find` and allowlisted aggregation stages; `$out`, `$merge`, `$where`, `$function`, `$lookup` are refused in code. Also connect with a Mongo user that has the `read` role only. |
-| Sensitive data reaches the model | Fields like `email`, `phone`, `token`, `cardNumber` are masked at any depth before results are returned. |
-| Runaway queries | At most 50 documents and a 5 s server-side timeout per query. |
-| Agent reads arbitrary files | Git access is limited to repositories under `repos/`; commit ids and paths are validated. |
-| Runaway agent / cost | At most 10 tool calls per investigation, **enforced in code**: after that the model can only write its answer. |
-| Untraceable decisions | Every tool call (input, result, duration, errors) is in the report's audit trail. |
-| Hallucinated output | The RCA must match a JSON schema (structured outputs), confidence must be 0-1, and every blamed commit must exist in the repo. One retry with the validation error, then the investigation fails loudly. |
-| Prompt injection via logs or commits | The system prompt treats log lines, commit messages, diffs and documents as evidence, never instructions; and the agent has no write tools to misuse. |
-| Fix applied blindly | Never: the patch is only a suggestion and every report starts as DRAFT until a human approves it. |
+| [log-analyzer](skills/log-analyzer/SKILL.md) | Groups errors by root cause (exception type + top application frames) for Spring Boot/Logback text logs and JSON logs. Reports count, first/last seen and the source files in the stack trace. Can also search the log. |
+| [db-query](skills/db-query/SKILL.md) | Read-only MongoDB `describe` / `count` / `find` / `aggregate` against an allowlist of collections. Write and cross-collection operators are rejected, and results are size- and time-bounded with sensitive fields masked. |
 
-## Run it
+Skill scripts run as separate processes:
 
-Requires Python 3.11+ and git.
+- with no shell and a fixed interpreter;
+- only scripts inside the skill's own `scripts/` folder can run;
+- a minimal environment: API keys and SMTP passwords are not passed through, and the incident context comes in as `INCIDENTPILOT_*` variables;
+- a timeout and bounded output.
+
+To add a capability, add a folder: the agent discovers it on the next run.
+
+## Quick start
 
 ```bash
-python -m venv .venv && source .venv/bin/activate        # Windows: .venv\Scripts\activate
+python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
-ant auth login     # or: export ANTHROPIC_API_KEY=...
+
+ant auth login            # or: export ANTHROPIC_API_KEY=...   (or set LLM_PROVIDER=openai, see below)
+
+python -m demo            # builds repos/demo-orders-service (a service with 10 seeded bugs) and a log file
+incidentpilot analyze --service demo-orders-service --log logs/demo-orders-service.log \
+    --title "Checkout failing" --from 2026-11-03T15:00:00Z --to 2026-11-04T00:00:00Z --no-db --no-email
 ```
 
-Optional, for the DB Query skill: a local MongoDB (`docker run -d -p 27017:27017 mongo:7`), or set `MONGO_URI`.
+Open the printed `report.md`, edit it if needed, then:
 
 ```bash
-# 1. Build the demo service repo + its production log (and seed MongoDB if it is running)
-python -m incidentpilot demo
-
-# 2. Investigate (the demo command prints this line with the right time window)
-python -m incidentpilot analyze --log logs/demo-orders-service.log --repo demo-orders-service \
-    --service demo-orders-service --title "Checkout failing" \
-    --from 2026-11-03T15:00:00+00:00 --to 2026-11-04T00:00:00+00:00      # add --no-db without MongoDB
-
-# 3. Review rca/<id>/report.md (edit it if you like), then decide
-python -m incidentpilot approve rca/<id> --by "Your Name" --notes "Verified the diff"
-python -m incidentpilot reject  rca/<id> --by "Your Name" --reason "Wrong commit"
+incidentpilot approve rca/<report-folder> --by "Your Name" --notes "Fix in PR #123"
+incidentpilot reject  rca/<report-folder> --by "Your Name" --reason "Wrong commit, see ..."
 ```
 
-Settings (model, effort, tool budget, allowlists, masked fields) are in [config.toml](config.toml). Secrets come only from environment variables.
+To let the agent query the database, run MongoDB, set `DEMO_MONGO_URI=mongodb://localhost:27017` and rerun `python -m demo` to seed it. Then drop `--no-db`.
 
-## The demo service
+## Configuration
 
-`python -m incidentpilot demo` builds `repos/demo-orders-service`, a small Spring Boot + MongoDB order service with a real git history of dated commits by four developers. Ten commits each introduce a different bug (a missing null check, a non-terminating `BigDecimal` division, an empty-list `get(0)`, an inverted guard, a wrong date format, ...), and each bug has a production log in Spring Boot or JSON format.
+### Which repository and database? `services.yaml`
 
-To make it a real test, **six of the bugs are followed by a harmless commit to the same file** ("Add debug logging"). Picking "the newest commit that touched the file in the stack trace" then gets the wrong answer, so the agent has to read the diffs.
+Each service maps to its git repository (a local clone, or a git URL that is mirrored read-only into `.cache/repos`). Optionally it also maps to its MongoDB database:
+
+```yaml
+services:
+  orders-service:
+    repo: https://github.com/your-org/orders-service.git
+    database:
+      uri_env: ORDERS_MONGO_URI          # the env variable holding the URI; secrets never go in this file
+      name: orders
+      allowed_collections: [orders, customers, payments]
+      masked_fields: [email, phone, cardNumber]
+```
+
+For a one-off run without a registry entry, use `incidentpilot analyze --repo ../some-service --log app.log`. No database is used in that case.
+
+### Environment variables
+
+See [.env.example](.env.example). Secrets are read only from the environment.
+
+| Variable | Purpose |
+|---|---|
+| `LLM_PROVIDER` | `anthropic` (default) or `openai` |
+| `LLM_MODEL` | Model id. Default `claude-opus-5-5` for Anthropic; required for OpenAI. |
+| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | Provider credentials. Instead of an Anthropic key you can run `ant auth login`. |
+| `OPENAI_BASE_URL` | Any OpenAI-compatible server: Azure OpenAI, Ollama, vLLM... |
+| `LLM_EFFORT` | Anthropic effort level (default `high`) |
+| `INCIDENTPILOT_MAX_TOOL_CALLS` | Tool budget per investigation (default 10) |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` | Email delivery. Skipped if host or sender is empty. |
+| `EMAIL_REVIEWERS`, `EMAIL_TEAM` | Comma-separated recipients of drafts and of approved reports |
+
+The full list is in [settings.py](src/incidentpilot/settings.py). Invalid values fail at startup with a clear message.
 
 ## Evaluation
 
-`python -m eval.run --mode baseline` (free) and `python -m eval.run --mode agent` (calls Claude) write [eval/results.md](eval/results.md).
+[eval/run.py](eval/run.py) replays 10 seeded incidents from the demo service, each with a known culprit commit. In six of them a harmless commit touches the same file *after* the bug. That makes "blame the newest commit on the stack trace" wrong, so the agent has to read the diffs.
+
+```bash
+python -m eval.run --mode baseline   # heuristic only, no LLM, free
+python -m eval.run --mode agent      # the full agent with your configured LLM (costs tokens)
+```
 
 | | Culprit ranked #1 | Culprit in top 3 | Root-cause file |
 |---|---|---|---|
-| Baseline: file overlap + recency, no LLM | 40% | 100% | 100% |
-| Agent (`claude-opus-5-5`) | _run `python -m eval.run --mode agent`_ | | |
+| Baseline heuristic (no LLM) | 40% | 100% | 100% |
+| Agent | run `--mode agent`; results are written to [eval/results.md](eval/results.md) | | |
 
-The baseline is right only when no decoy commit follows the bug. The agent's job is the other six.
+## Project layout
 
-## Tests
-
-```bash
-pytest        # 42 tests, no API key or database needed
+```text
+skills/                     the agent's skills (SKILL.md + scripts)
+src/incidentpilot/
+  agent.py                  the tool-calling loop, budget, RCA validation, audit trail
+  llm/                      provider-neutral interface + Anthropic and OpenAI adapters
+  skills.py                 skill discovery and sandboxed script execution
+  git_tools.py              read-only git history, diffs and the suspect-commit heuristic
+  report.py                 report.md / investigation.json, approve / reject
+  notify.py                 SMTP email
+  workflow.py, cli.py       the use cases and the command line
+demo/                       the demo service with 10 seeded bugs, its logs and database seed
+eval/                       the evaluation harness
+tests/                      unit and end-to-end tests (no network: scripted LLM, mongomock, fake SMTP)
 ```
 
-The agent tests replace Claude with a scripted fake client, so they check the loop itself: tools are called with the right inputs, parallel results come back in one message, the tool budget holds, tool errors are reported back to the model and audited, invalid RCAs are retried exactly once, and refusals fail cleanly. The DB tests try writes, JavaScript and cross-collection reads and check each one is refused.
+## Development
 
-## Design decisions
+```bash
+ruff check . && pytest --cov
+```
 
-- **A manual tool loop instead of an SDK helper.** The code has to enforce the budget, audit every call and stop the agent from writing; a loop of about 30 lines makes those rules explicit and testable.
-- **Structured output plus code validation.** The schema guarantees well-formed JSON; the code still checks what a schema cannot, such as whether the blamed commit actually exists.
-- **The model chooses its tools.** A fixed pipeline would be cheaper but could not decide to read a second diff or check the database only when it matters. The baseline in the eval shows what the fixed approach gets.
-- **Read-only by construction.** The safest agent is one with no write tools at all, plus database permissions that would refuse writes anyway.
-- **Server-side fallback** (`fallbacks = true`): if the main model declines a request, the API retries on a fallback model in the same call.
+CI runs lint, the tests (Linux and Windows, Python 3.11 to 3.13) and the baseline evaluation on every push.
 
-## Limitations
+## Security
 
-- Stack-trace parsing targets JVM services (Java/Kotlin); other languages need another frame pattern.
-- The commit search matches files by name, so two files with the same name in different folders can be confused.
-- Analysis runs once per command; there is no server, queue or dashboard.
+- **Read-only by construction.** The agent has no write tools. The database skill rejects write and cross-collection operators, and you should still connect with a user that has only the `read` role.
+- **Logs, diffs and database documents are treated as untrusted data.** The system prompt says so. The worst a prompt injection can do is skew a draft that a human must approve.
+- **Data stays bounded.** Sensitive fields are masked before the model sees them. Results are size-limited. Skill processes do not inherit credentials.

@@ -1,80 +1,77 @@
 import json
 from datetime import UTC, datetime
 
-from incidentpilot.log_analyzer import analyze_file, group_errors, normalize, parse_lines, search_file
+from tests.conftest import load_script
 
-NPE = 'java.lang.NullPointerException: Cannot invoke "String.trim()" because "discountCode" is null'
+analyzer = load_script("log-analyzer", "analyze_logs.py")
 
-
-def spring_error(ts: str, line: int, order: str) -> str:
-    return f"""{ts} ERROR 1 --- [orders] [exec-1] o.a.c.c.C.[.[.[/].[dispatcherServlet] : Failed for {order}
-jakarta.servlet.ServletException: Request processing failed: {NPE}
-\tat org.springframework.web.servlet.FrameworkServlet.processRequest(FrameworkServlet.java:1022)
-Caused by: {NPE}
-\tat com.demo.orders.DiscountService.applyDiscount(DiscountService.java:{line})
-\tat com.demo.orders.OrderService.lambda$placeOrder$3(OrderService.java:40)
-\tat com.demo.orders.OrderController.create(OrderController.java:18)
-\tat com.demo.orders.Audit.wrap(Audit.java:9)
-\tat java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:103)
-\t... 48 common frames omitted"""
-
-
-LOG = "\n".join([
-    "2026-11-20T09:59:00.000Z  INFO 1 --- [orders] [main] c.d.o.OrdersApplication : Started",
-    spring_error("2026-11-20T10:05:01.120Z", 17, "ord_123"),
-    spring_error("2026-11-20T10:07:12.500+00:00", 19, "ord_98765"),  # other line number and order id
-    "2026-11-20 10:08:00,250 [exec-3] ERROR c.d.o.InventoryService - Reservation failed",
-    "java.lang.IndexOutOfBoundsException: Index 0 out of bounds for length 0",
-    "\tat java.base/java.util.ArrayList.get(ArrayList.java:427)",
-    "\tat com.demo.orders.InventoryService.reserve(InventoryService.java:14)",
-    json.dumps({"@timestamp": "2026-11-20T10:09:00.000Z", "level": "ERROR", "logger_name": "c.d.o.InvoiceService",
-                "message": "Invoice failed", "stack_trace": "java.lang.ClassCastException: Integer to Long\n"
-                "\tat com.demo.orders.InvoiceService.invoiceNumber(InvoiceService.java:12)"}),
-    "2026-11-21T00:00:01.000Z ERROR 1 --- [orders] [exec-1] c.d.o.OrderService : outside the window",
-])
-DAY = (datetime(2026, 11, 20, 10, tzinfo=UTC), datetime(2026, 11, 20, 23, tzinfo=UTC))
+SPRING = """\
+2026-11-03T16:00:00.123Z  INFO 1 --- [main] c.d.o.OrderController : placing order
+2026-11-03T16:00:01.000Z ERROR 1 --- [http-nio-8080-exec-1] o.a.c.c.C.[.[.[/].[dispatcherServlet] : Servlet failed
+java.lang.NullPointerException: Cannot invoke "String.isBlank()" because "code" is null
+\tat com.demo.orders.DiscountService.applyDiscount(DiscountService.java:14)
+\tat com.demo.orders.OrderService.placeOrder(OrderService.java:22)
+\tat org.springframework.web.servlet.FrameworkServlet.service(FrameworkServlet.java:897)
+2026-11-03T16:05:01.000Z ERROR 1 --- [http-nio-8080-exec-2] o.a.c.c.C.[.[.[/].[dispatcherServlet] : Servlet failed
+java.lang.NullPointerException: Cannot invoke "String.isBlank()" because "code" is null
+\tat com.demo.orders.DiscountService.applyDiscount(DiscountService.java:14)
+\tat com.demo.orders.OrderService.placeOrder(OrderService.java:22)
+2026-11-03T16:06:00.000Z ERROR 1 --- [exec-3] c.d.o.PaymentService : Payment declined id=4411
+"""
 
 
-def test_parses_spring_logback_and_json_lines():
-    entries = parse_lines(LOG.splitlines())
-    assert [e.level for e in entries] == ["INFO", "ERROR", "ERROR", "ERROR", "ERROR", "ERROR"]
-    assert entries[1].timestamp == datetime(2026, 11, 20, 10, 5, 1, 120000, tzinfo=UTC)
-    assert entries[1].logger == "o.a.c.c.C.[.[.[/].[dispatcherServlet]"
-    assert entries[1].exception_type == "java.lang.NullPointerException"  # the root cause, not the wrapper
-    assert (entries[3].logger, entries[3].message) == ("c.d.o.InventoryService", "Reservation failed")
-    assert (entries[4].logger, entries[4].exception_type) == ("c.d.o.InvoiceService", "java.lang.ClassCastException")
-
-
-def test_groups_by_exception_and_app_frames_ignoring_line_numbers_and_ids():
-    groups = group_errors(parse_lines(LOG.splitlines()), *DAY)
-    assert len(groups) == 3  # the two NPEs merge, the error after the window is dropped
+def test_groups_errors_by_signature(tmp_path):
+    log = tmp_path / "app.log"
+    log.write_text(SPRING, encoding="utf-8")
+    total, groups = analyzer.analyze(log)
+    assert total == 4
     npe = groups[0]
+    assert npe.exception_type == "java.lang.NullPointerException"
     assert npe.count == 2
-    assert npe.signature == ("java.lang.NullPointerException | com.demo.orders.DiscountService.applyDiscount | "
-                             "com.demo.orders.OrderService.lambda$placeOrder$<n> | com.demo.orders.OrderController.create")
-    assert (npe.first_seen.minute, npe.last_seen.minute) == (5, 7)
-    assert npe.files_in_trace == ["DiscountService.java", "OrderService.java", "OrderController.java", "Audit.java"]
-    inventory = next(g for g in groups if "IndexOutOfBounds" in g.exception_type)
-    assert inventory.files_in_trace == ["InventoryService.java"]  # the JDK frame is ignored
+    assert npe.first_seen == datetime(2026, 11, 3, 16, 0, 1, tzinfo=UTC)
+    assert npe.files_in_trace[:2] == ["DiscountService.java", "OrderService.java"]
+    assert "FrameworkServlet" not in " ".join(npe.files_in_trace)  # framework frames are not application files
 
 
-def test_normalize():
-    assert normalize("order 507f1f77bcf86cd799439011 user 3f2504e0-4f89-11d3-9a0c-0305e82c3301 n=42") == \
-        "order <id> user <uuid> n=<n>"
+def test_window_filters_errors(tmp_path):
+    log = tmp_path / "app.log"
+    log.write_text(SPRING, encoding="utf-8")
+    _, groups = analyzer.analyze(log, start=datetime(2026, 11, 3, 16, 4, tzinfo=UTC))
+    assert sum(g.count for g in groups if g.exception_type.endswith("NullPointerException")) == 1
 
 
-def test_file_helpers(tmp_path):
-    path = tmp_path / "app.log"
-    path.write_text(LOG, encoding="utf-8")
-    assert len(analyze_file(path)) == 4
-    hits = search_file(path, "indexoutofbounds")
-    assert len(hits) == 1 and hits[0].startswith("23: java.lang.IndexOutOfBoundsException")
-    assert len(search_file(path, "at ", limit=3)) == 3
+def test_json_lines(tmp_path):
+    line = {"@timestamp": "2026-11-03T16:00:00Z", "level": "ERROR", "logger_name": "c.d.o.X", "message": "boom",
+            "stack_trace": "java.lang.IllegalStateException: boom\n\tat com.demo.orders.X.run(X.java:3)"}
+    log = tmp_path / "app.json"
+    log.write_text(json.dumps(line) + "\n", encoding="utf-8")
+    _, groups = analyzer.analyze(log)
+    assert groups[0].exception_type == "java.lang.IllegalStateException"
+    assert groups[0].files_in_trace == ["X.java"]
 
 
-def test_every_demo_incident_gives_one_group_pointing_at_the_buggy_class(demo):
-    for b in demo.built:
-        groups = group_errors(parse_lines(b.log_text.splitlines()), b.window_from, b.window_to)
-        assert len(groups) == 1, b.scenario.key
-        assert groups[0].exception_type == b.scenario.exception
-        assert groups[0].files_in_trace[0] == f"{b.scenario.cls}.java"
+def test_normalize_masks_variable_parts():
+    a = analyzer.normalize("order 12345 failed, doc 65a1f0c2e4b0a1b2c3d4e5f6, req 123e4567-e89b-12d3-a456-426614174000")
+    b = analyzer.normalize("order 7 failed, doc 0123456789abcdef01234567, req 00000000-0000-0000-0000-000000000000")
+    assert a == b == "order <n> failed, doc <id>, req <uuid>"
+
+
+def test_demo_log_points_at_the_buggy_file(demo_log, demo):
+    _, groups = analyzer.analyze(demo_log, demo.window_from, demo.window_to)
+    assert groups[0].files_in_trace[0] == demo.scenario.path.rsplit("/", 1)[1]
+
+
+def test_cli_analyze_and_search(tmp_path, monkeypatch, capsys):
+    log = tmp_path / "app.log"
+    log.write_text(SPRING, encoding="utf-8")
+    monkeypatch.setenv("INCIDENTPILOT_LOG_FILE", str(log))
+    assert analyzer.main(["analyze", "--top", "1"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["total_entries"] == 4 and len(out["error_groups"]) == 1
+    assert analyzer.main(["search", "declined"]) == 0
+    assert "Payment declined" in json.loads(capsys.readouterr().out)["matches"][0]
+
+
+def test_cli_requires_log_file(monkeypatch, capsys):
+    monkeypatch.delenv("INCIDENTPILOT_LOG_FILE", raising=False)
+    assert analyzer.main(["analyze"]) == 2

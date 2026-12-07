@@ -1,29 +1,43 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "incidentpilot"
-version = "0.1.0"
+version = "1.0.0"
 description = "AI on-call agent: analyzes logs, checks the database read-only, finds the culprit commit and drafts an RCA for human approval."
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "anthropic>=2.18,<3",
+    "openai>=3.66,<4",
     "pymongo>=4.20,<5",
     "gitpython>=3.2,<4",
     "pydantic>=2.14,<3",
+    "pyyaml>=6.0,<7",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=9.2", "mongomock>=4.3", "ruff>=0.17"]
+dev = ["pytest>=9.2", "pytest-cov>=6", "mongomock>=4.3", "ruff>=0.17"]
+
+[project.scripts]
+incidentpilot = "incidentpilot.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["incidentpilot*"]
+where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["."]
+pythonpath = ["src", "."]
 addopts = "-q"
+
+[tool.coverage.run]
+source = ["incidentpilot"]
 
 [tool.ruff]
 line-length = 130
 target-version = "py311"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "B", "UP", "SIM"]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+ignore = ["RUF001"]

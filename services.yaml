@@ -1,0 +1,21 @@
+# Service registry: which repository and database belong to each service.
+# Secrets never go here: `uri_env` names the environment variable that holds the MongoDB connection string.
+# Relative repo paths are resolved against this file's folder; a git URL is mirrored read-only into a local cache.
+
+services:
+  demo-orders-service:                  # created by `python -m demo`
+    repo: repos/demo-orders-service
+    database:
+      uri_env: DEMO_MONGO_URI           # e.g. mongodb://readonly:password@localhost:27017
+      name: orders_service
+      allowed_collections: [orders, customers, payments]
+      masked_fields: [email, phone, token, cardNumber, address]
+      max_docs: 50
+      timeout_ms: 5000
+
+  # orders-service:
+  #   repo: ../orders-service           # or https://github.com/your-org/orders-service.git
+  #   database:
+  #     uri_env: ORDERS_MONGO_URI
+  #     name: orders
+  #     allowed_collections: [orders, customers]

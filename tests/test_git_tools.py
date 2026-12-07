@@ -2,49 +2,48 @@ from datetime import timedelta
 
 import pytest
 
-from demo.scenarios import REPO_NAME
-from incidentpilot.git_tools import GitTools, heuristic_suspects
-from incidentpilot.log_analyzer import analyze_file
+from incidentpilot.errors import RepositoryError
+from incidentpilot.git_tools import GitRepository, heuristic_suspects
 
 
-@pytest.fixture
-def git(config):
-    return GitTools(config)
+def test_commits_filtered_by_file_and_window(demo_repo, demo):
+    started = demo.window_from + timedelta(hours=1)
+    commits = demo_repo.commits(started - timedelta(days=1), started, ["DiscountService.java"])
+    assert demo.bug_commit in [c.id for c in commits]
+    assert all(any("DiscountService" in f for f in c.files) for c in commits)
 
 
-def test_commits_in_window_filtered_by_stack_trace_files(git, demo):
-    b = demo.built[0]  # DiscountService bug + a later "Add debug logging" decoy
-    commits = git.commits(REPO_NAME, b.window_from - timedelta(days=7), b.window_from, ["DiscountService.java"])
-    assert [c.message for c in commits] == ["Add debug logging to DiscountService",
-                                            "Normalize discount codes and round discounted totals",
-                                            "Initial order service"]
-    assert commits[1].id == b.bug_commit
-    assert "src/main/java/com/demo/orders/DiscountService.java" in commits[1].files
+def test_heuristic_ranks_culprit_in_top_three(demo_repo, demo):
+    started = demo.window_from + timedelta(hours=1)
+    ranked = heuristic_suspects(demo_repo, ["DiscountService.java", "OrderService.java"], started)
+    assert demo.bug_commit in [c.id for c in ranked[:3]]
+    assert all(c.date <= started for c in ranked)
+    assert ranked == sorted(ranked, key=lambda c: c.score, reverse=True)
 
 
-def test_diff_for_one_file(git, demo):
-    diff = git.diff(REPO_NAME, demo.built[0].bug_commit[:10], "DiscountService.java")
-    assert "-        if (discountCode == null || discountCode.isBlank()) {" in diff
-    assert "+        BigDecimal rate = RATES.getOrDefault(discountCode.trim()" in diff
+def test_commit_and_diff(demo_repo, demo):
+    commit = demo_repo.commit(demo.bug_commit[:10])
+    assert commit.id == demo.bug_commit and commit.title == demo.scenario.commit_message.splitlines()[0]
+    diff = demo_repo.diff(demo.bug_commit, "DiscountService.java")
+    assert diff.startswith(f"commit {demo.bug_commit}") and "DiscountService.java" in diff
 
 
-@pytest.mark.parametrize("repo", ["../outside", "/etc", "missing-repo"])
-def test_refuses_repos_outside_repos_dir(git, repo):
-    with pytest.raises(ValueError):
-        git.open(repo)
+@pytest.mark.parametrize("bad", ["xyz", "123", "--all", "0" * 40])
+def test_invalid_or_unknown_commit(demo_repo, bad):
+    with pytest.raises(RepositoryError):
+        demo_repo.commit(bad)
 
 
-@pytest.mark.parametrize("commit_id", ["--output=/tmp/x", "HEAD~1", "abc", "0" * 40])
-def test_refuses_bad_or_unknown_commit_ids(git, commit_id):
-    with pytest.raises(ValueError):
-        git.diff(REPO_NAME, commit_id)
+@pytest.mark.parametrize("path", ["../secrets.txt", "--output=x"])
+def test_diff_rejects_unsafe_paths(demo_repo, demo, path):
+    with pytest.raises(RepositoryError):
+        demo_repo.diff(demo.bug_commit, path)
 
 
-def test_heuristic_ranks_newest_touching_commit_first(git, demo, tmp_path):
-    """The baseline falls for the decoy; this is the gap the agent has to close."""
-    b = demo.built[0]
-    log = tmp_path / "x.log"
-    log.write_text(b.log_text, encoding="utf-8")
-    ranked = heuristic_suspects(git, REPO_NAME, analyze_file(log, b.window_from, b.window_to))
-    assert ranked[0].message == "Add debug logging to DiscountService"
-    assert ranked[1].id == b.bug_commit
+def test_not_a_repository(tmp_path):
+    with pytest.raises(RepositoryError):
+        GitRepository(tmp_path)
+
+
+def test_open_local_path(demo_build, tmp_path):
+    assert GitRepository.open(str(demo_build[0]), tmp_path).path == demo_build[0]

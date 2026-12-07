@@ -3,8 +3,12 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .ruff_cache/
+.coverage
 *.egg-info/
+build/
+dist/
 .env
+.cache/
 repos/
 logs/
 rca/
