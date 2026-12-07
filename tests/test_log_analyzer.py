@@ -1,7 +1,7 @@
 import json
 from datetime import UTC, datetime
 
-from tests.conftest import load_script
+from helpers import load_script
 
 analyzer = load_script("log-analyzer", "analyze_logs.py")
 

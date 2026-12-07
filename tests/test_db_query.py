@@ -1,8 +1,8 @@
 import mongomock
 import pytest
+from helpers import load_script
 
 from demo.seed import seed
-from tests.conftest import load_script
 
 query_db = load_script("db-query", "query_db.py")
 

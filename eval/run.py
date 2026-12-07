@@ -121,12 +121,21 @@ def main() -> None:
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         section = to_markdown(title, evaluate(args.mode, Path(tmp), llm, settings))
     print(section)
-    (EVAL_DIR / f"results-{args.mode}.md").write_text(section, encoding="utf-8")
-    parts = [p.read_text(encoding="utf-8") for m in ("baseline", "agent") if (p := EVAL_DIR / f"results-{m}.md").exists()]
-    (EVAL_DIR / "results.md").write_text(
+    write_results(EVAL_DIR / "results.md", section)
+
+
+def write_results(path: Path, section: str) -> None:
+    """Keep one section per mode in results.md: replace this run's section, keep the other one."""
+    mode = section.removeprefix("## ").split(" ", 1)[0]  # "Baseline" or "Agent"
+    sections = [section.removeprefix("## ")]
+    if path.exists():
+        previous = path.read_text(encoding="utf-8").split("\n## ")[1:]
+        sections += [s for s in previous if s.split(" ", 1)[0] != mode]
+    sections.sort(key=lambda s: not s.startswith("Baseline"))
+    path.write_text(
         "# IncidentPilot evaluation\n\n10 seeded incidents in `demo-orders-service`, each with a known culprit commit. "
         "Six have a harmless later commit to the same file, so picking the newest commit is not enough.\n\n"
-        + "\n".join(parts), encoding="utf-8")
+        + "\n".join(f"## {s.rstrip()}\n" for s in sections), encoding="utf-8")
 
 
 if __name__ == "__main__":
