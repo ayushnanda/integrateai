@@ -1,14 +1,12 @@
 """Application settings, read from environment variables.
 
-API keys are deliberately NOT stored on the Settings object: they are read from
-the environment only at the moment an LLM client is built (see `api_key`). That
-keeps secrets out of reprs, logs and audit trails.
+Secrets (LLM keys, the app API key) come from the environment only and are never logged.
 """
 
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 SUPPORTED_PROVIDERS = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
 DEFAULT_MODELS = {"anthropic": "claude-opus-5-5", "openai": "gpt-4o"}
@@ -30,6 +28,8 @@ class Settings:
     template_dir: str | None = None
     # Create → the agent proposes the first mapping right away (override per request).
     auto_propose: bool = True
+    # If set, every /api call must send it in the X-API-Key header. Empty = open (local use).
+    app_api_key: str | None = field(default=None, repr=False)
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -45,11 +45,12 @@ class Settings:
             run_timeout_seconds=_int_env("RUN_TIMEOUT_SECONDS", cls.run_timeout_seconds),
             max_fix_attempts=_int_env("MAX_FIX_ATTEMPTS", cls.max_fix_attempts),
             template_dir=_dir_env("INTEGRATEAI_TEMPLATE_DIR"),
-            auto_propose=os.environ.get("AUTO_PROPOSE", "true").strip().lower() not in ("0", "false", "no", "off"),
+            auto_propose=os.environ.get("AUTO_PROPOSE", "true").strip().lower() not in ("0", "false", "no"),
+            app_api_key=(os.environ.get("INTEGRATEAI_API_KEY") or "").strip() or None,
         )
 
     def api_key(self) -> str | None:
-        """The configured provider's key, read fresh from the environment."""
+        """The configured LLM provider's key, read fresh from the environment."""
         return os.environ.get(SUPPORTED_PROVIDERS[self.llm_provider]) or None
 
 
