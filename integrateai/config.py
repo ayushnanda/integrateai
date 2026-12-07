@@ -1,0 +1,60 @@
+"""Application settings, read from environment variables.
+
+API keys are deliberately NOT stored on the Settings object: they are read from
+the environment only at the moment an LLM client is built (see `api_key`). That
+keeps secrets out of reprs, logs and audit trails.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+SUPPORTED_PROVIDERS = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
+DEFAULT_MODELS = {"anthropic": "claude-opus-5-5", "openai": "gpt-4o"}
+
+
+class ConfigError(ValueError):
+    """Raised when an environment variable holds an invalid value."""
+
+
+@dataclass(frozen=True)
+class Settings:
+    database_url: str = "sqlite:///./integrateai.db"
+    llm_provider: str = "anthropic"
+    llm_model: str = DEFAULT_MODELS["anthropic"]
+    run_timeout_seconds: int = 60
+    max_fix_attempts: int = 3
+    low_confidence_threshold: float = 0.7
+
+    @classmethod
+    def from_env(cls) -> Settings:
+        provider = os.environ.get("LLM_PROVIDER", "anthropic").strip().lower()
+        if provider not in SUPPORTED_PROVIDERS:
+            raise ConfigError(
+                f"LLM_PROVIDER must be one of {sorted(SUPPORTED_PROVIDERS)}, got {provider!r}"
+            )
+        return cls(
+            database_url=os.environ.get("INTEGRATEAI_DB_URL", cls.database_url),
+            llm_provider=provider,
+            llm_model=os.environ.get("LLM_MODEL", DEFAULT_MODELS[provider]),
+            run_timeout_seconds=_int_env("RUN_TIMEOUT_SECONDS", cls.run_timeout_seconds),
+            max_fix_attempts=_int_env("MAX_FIX_ATTEMPTS", cls.max_fix_attempts),
+        )
+
+    def api_key(self) -> str | None:
+        """The configured provider's key, read fresh from the environment."""
+        return os.environ.get(SUPPORTED_PROVIDERS[self.llm_provider]) or None
+
+
+def _int_env(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{name} must be an integer, got {raw!r}") from exc
+    if value <= 0:
+        raise ConfigError(f"{name} must be positive, got {value}")
+    return value
