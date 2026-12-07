@@ -38,7 +38,14 @@ def fetch_spec(url: str, client: httpx.Client | None = None) -> dict:
     try:
         for candidate in _candidates(url):
             tried.append(candidate)
-            doc = _try(client, candidate)
+            try:
+                doc = _try(client, candidate)
+            except (httpx.ConnectError, httpx.TimeoutException) as exc:
+                # The host itself is unreachable: other paths on it will fail the same way.
+                raise SpecFetchError(
+                    f"cannot reach {parts.netloc} ({type(exc).__name__}). Check the URL, that the "
+                    "service is running, and that this machine is on the right network/VPN."
+                ) from exc
             if doc is not None:
                 return doc
     finally:
@@ -72,8 +79,10 @@ def _try(client: httpx.Client, url: str) -> dict | None:
                 body += chunk
                 if len(body) > MAX_BYTES:
                     raise SpecFetchError(f"{url} is larger than {MAX_BYTES // (1024 * 1024)} MB")
+    except (httpx.ConnectError, httpx.TimeoutException):
+        raise
     except httpx.HTTPError:
-        return None
+        return None  # e.g. a broken response on this one path: try the next
     try:
         doc = json.loads(body)
     except ValueError:

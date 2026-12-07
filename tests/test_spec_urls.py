@@ -75,12 +75,17 @@ def test_oversized_response_rejected(monkeypatch):
         fetch_spec("http://x.test/openapi.json", client)
 
 
-def test_unreachable_host_is_a_clean_error():
-    def refuse(request):
-        raise httpx.ConnectError("refused")
-    client = httpx.Client(transport=httpx.MockTransport(refuse))
-    with pytest.raises(SpecFetchError, match="no OpenAPI JSON found"):
-        fetch_spec("http://down.test/docs", client)
+@pytest.mark.parametrize("error", [httpx.ConnectError("refused"), httpx.ConnectTimeout("timed out")])
+def test_unreachable_host_mentions_network_and_vpn(error):
+    calls = []
+
+    def fail(request):
+        calls.append(request.url)
+        raise error
+    client = httpx.Client(transport=httpx.MockTransport(fail))
+    with pytest.raises(SpecFetchError, match=r"cannot reach internal\.corp:8443 .*VPN"):
+        fetch_spec("https://internal.corp:8443/docs", client)
+    assert len(calls) == 1  # gives up on the host at once instead of trying every path
 
 
 @pytest.fixture
