@@ -31,7 +31,8 @@ def billing_spec() -> dict:
 
 @pytest.fixture
 def settings(tmp_path) -> Settings:
-    return Settings(database_url=f"sqlite:///{tmp_path / 'test.db'}")
+    # auto_propose off: tests that want the agent turn it on with a fake LLM.
+    return Settings(database_url=f"sqlite:///{tmp_path / 'test.db'}", auto_propose=False)
 
 
 @pytest.fixture

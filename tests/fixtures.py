@@ -72,6 +72,16 @@ def refine_answer(mapping: MappingSet, changes=(), replies=()) -> dict:
     }
 
 
+def propose_answer(mapping: MappingSet, notes: str = "Mapped customers to accounts.", drop_endpoints=True) -> dict:
+    """What a model returns from a proposal (endpoints left out by default, to test the fill-in)."""
+    data = mapping.model_dump(mode="json")
+    if drop_endpoints:
+        data["source_endpoint"] = data["target_endpoint"] = None
+    import json
+
+    return {"mapping_json": json.dumps(data), "notes": notes}
+
+
 def ada_record() -> dict:
     from demo.minicrm import CUSTOMERS
 

@@ -28,6 +28,8 @@ class Settings:
     low_confidence_threshold: float = 0.7
     # Optional folder of your own Jinja2 templates; files there override the defaults.
     template_dir: str | None = None
+    # Create → the agent proposes the first mapping right away (override per request).
+    auto_propose: bool = True
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -43,6 +45,7 @@ class Settings:
             run_timeout_seconds=_int_env("RUN_TIMEOUT_SECONDS", cls.run_timeout_seconds),
             max_fix_attempts=_int_env("MAX_FIX_ATTEMPTS", cls.max_fix_attempts),
             template_dir=_dir_env("INTEGRATEAI_TEMPLATE_DIR"),
+            auto_propose=os.environ.get("AUTO_PROPOSE", "true").strip().lower() not in ("0", "false", "no", "off"),
         )
 
     def api_key(self) -> str | None:

@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from integrateai.api.routes import (
     get_db,
     get_integration_or_404,
+    get_llm,
     mapping_response,
     require_editable,
     require_mapping,
@@ -24,7 +25,7 @@ from integrateai.api.schemas import (
     RefineResponse,
     Rejection,
 )
-from integrateai.llm import LLMError, build_llm
+from integrateai.llm import LLMError
 from integrateai.review import (
     Comment,
     CommentCreate,
@@ -112,12 +113,10 @@ def unapprove_line(integration_id: int, line_id: str, request: Request, db: Sess
 
 
 def _llm(request: Request):
-    if request.app.state.llm is None:
-        try:
-            request.app.state.llm = build_llm(request.app.state.settings)
-        except LLMError as exc:
-            raise HTTPException(503, str(exc)) from exc
-    return request.app.state.llm
+    try:
+        return get_llm(request)
+    except LLMError as exc:
+        raise HTTPException(503, str(exc)) from exc
 
 
 @router.post("/refine", response_model=RefineResponse)

@@ -13,7 +13,15 @@ ENV_VARS = [
     "ANTHROPIC_API_KEY",
     "OPENAI_API_KEY",
     "INTEGRATEAI_TEMPLATE_DIR",
+    "AUTO_PROPOSE",
 ]
+
+
+@pytest.mark.parametrize("value, expected", [(None, True), ("false", False), ("0", False), ("yes", True)])
+def test_auto_propose(monkeypatch, value, expected):
+    if value is not None:
+        monkeypatch.setenv("AUTO_PROPOSE", value)
+    assert Settings.from_env().auto_propose is expected
 
 
 def test_template_dir(monkeypatch, tmp_path):

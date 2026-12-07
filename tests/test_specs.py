@@ -169,6 +169,20 @@ def test_inline_request_body_gets_a_name():
     assert system.entity("CreateOrderRequest").field("total").required
 
 
+def test_description_next_to_ref_wins():
+    system = parse_openapi(doc({
+        "Plan": {"type": "string", "enum": ["basic", "pro"], "title": "Plan", "description": "shared"},
+        "Account": {"type": "object", "properties": {
+            "plan": {"$ref": "#/components/schemas/Plan", "description": "Billing plan", "example": "pro"},
+            "backup": {"$ref": "#/components/schemas/Plan"},
+        }},
+    }))
+    entity = system.entity("Account")
+    assert entity.field("plan").description == "Billing plan"
+    assert entity.field("plan").example == "pro"
+    assert entity.field("backup").description == "shared"
+
+
 def test_3_1_examples_list_is_used():
     system = parse_openapi(doc({"T": {"type": "object", "properties": {
         "x": {"type": "string", "examples": ["first", "second"]},

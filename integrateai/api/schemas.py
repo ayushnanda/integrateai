@@ -46,6 +46,8 @@ class IntegrationCreate(BaseModel):
     target_url: str | None = None
     source_spec: dict[str, Any] | None = None
     target_spec: dict[str, Any] | None = None
+    # Let the agent write the first mapping now. None = the AUTO_PROPOSE setting (default on).
+    propose: bool | None = None
 
     @field_validator("name")
     @classmethod
@@ -88,6 +90,18 @@ class MappingResponse(BaseModel):
     stage: str = "MAPPING"
     line_approved: dict[str, bool] = {}  # line id → approved (False once the line changes)
     codegen_error: str | None = None  # set if code had to be regenerated and that failed
+
+
+class ProposeRequest(BaseModel):
+    source_entity: str | None = None  # pin the entities, or let the agent choose
+    target_entity: str | None = None
+    instructions: str = Field(default="", max_length=4000)  # e.g. "only active customers"
+    replace: bool = False  # required to overwrite an existing mapping
+
+
+class ProposeResponse(MappingResponse):
+    notes: str  # the agent's notes for the reviewer
+    tokens: int
 
 
 class RefineRequest(BaseModel):

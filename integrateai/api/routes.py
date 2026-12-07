@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import time
 import zipfile
 from collections.abc import Iterator
 
@@ -19,10 +20,14 @@ from integrateai.api.schemas import (
     MappingResponse,
     PreviewRequest,
     PreviewResponse,
+    ProposeRequest,
+    ProposeResponse,
     Systems,
 )
 from integrateai.mapping import MappingError, MappingSet, sample_record, transform_record, validate_mapping
-from integrateai.review import service
+from integrateai.llm import LLMError, build_llm
+from integrateai.mapping.propose import ProposeError, ProposeResult, propose_mapping
+from integrateai.review import ReviewStage, service
 from integrateai.review.report import ReviewReport, build_report, render_markdown
 from integrateai.specs import SpecError, parse_openapi
 from integrateai.specs.fetch import SpecFetchError, fetch_spec
@@ -58,6 +63,48 @@ def require_mapping(integration: Integration) -> MappingSet:
     return mapping
 
 
+def get_llm(request: Request):
+    """The app's LLM client, built from settings on first use. Raises LLMError if impossible."""
+    if request.app.state.llm is None:
+        request.app.state.llm = build_llm(request.app.state.settings)
+    return request.app.state.llm
+
+
+def run_proposal(integration: Integration, request: Request, source_entity: str | None = None,
+                 target_entity: str | None = None, instructions: str = "") -> ProposeResult:
+    """The agent writes the mapping and it is saved as a new version.
+
+    On failure the integration is marked FAILED (with the reason in the audit trail)
+    and the error is re-raised; POST /propose can be retried.
+    """
+    settings = request.app.state.settings
+    started = time.perf_counter()
+    try:
+        result = propose_mapping(
+            get_llm(request), *service.parse_systems(integration), source_entity, target_entity,
+            instructions, settings.low_confidence_threshold,
+        )
+    except (LLMError, ProposeError) as exc:
+        integration.status = IntegrationStatus.FAILED
+        service.add_audit(integration, "propose_mapping", "both specs", f"failed: {exc}",
+                          (time.perf_counter() - started) * 1000, getattr(exc, "tokens", 0))
+        raise
+    # A fresh proposal restarts the review: back to the mapping stage, nothing approved.
+    integration.review_stage = ReviewStage.MAPPING.value
+    integration.line_approvals = {}
+    outcome = service.save_mapping(integration, result.mapping, author="agent",
+                                   summary=f"proposed by agent. {result.notes}")
+    low = sum(line.confidence < settings.low_confidence_threshold for line in result.mapping.mappings)
+    service.add_audit(
+        integration, "propose_mapping",
+        f"{result.mapping.source_entity} → {result.mapping.target_entity}",
+        f"version {outcome.version}: {len(result.mapping.mappings)} lines, {low} low confidence; "
+        f"attempts {result.attempts}",
+        (time.perf_counter() - started) * 1000, result.tokens,
+    )
+    return result
+
+
 def mapping_response(integration: Integration, request: Request, codegen_error: str | None = None) -> MappingResponse:
     mapping = service.load_mapping(integration)
     if mapping is None:
@@ -85,8 +132,10 @@ def _load_spec(url: str | None, spec: dict | None, side: str) -> dict:
 
 
 @router.post("/integrations", response_model=IntegrationDetail, status_code=201)
-def create_integration(payload: IntegrationCreate, db: Session = Depends(get_db)) -> Integration:
-    """Create from two URLs (Swagger page or spec URL) or two specs. Specs are fetched now."""
+def create_integration(payload: IntegrationCreate, request: Request, db: Session = Depends(get_db)) -> Integration:
+    """Create from two URLs (Swagger page or spec URL) or two specs, and let the agent
+    write the first mapping. If the agent fails, the integration is still created
+    (status FAILED, reason in the audit trail) and POST /propose can retry."""
     source_spec = _load_spec(payload.source_url, payload.source_spec, "source")
     target_spec = _load_spec(payload.target_url, payload.target_spec, "target")
     name = payload.name or f"{source_spec['info']['title']} → {target_spec['info']['title']}"
@@ -96,10 +145,44 @@ def create_integration(payload: IntegrationCreate, db: Session = Depends(get_db)
         target_url=payload.target_url,
         source_spec=source_spec,
         target_spec=target_spec,
+        audit_trail=[],
+        mapping_versions=[],
+        comments=[],
+        line_approvals={},
+        review_stage=ReviewStage.MAPPING.value,
     )
     db.add(integration)
     db.commit()
+
+    propose = payload.propose if payload.propose is not None else request.app.state.settings.auto_propose
+    if propose:
+        try:
+            run_proposal(integration, request)
+        except (LLMError, ProposeError):
+            pass  # recorded on the integration (FAILED + audit); creation itself succeeded
+        db.commit()
     return integration
+
+
+@router.post("/integrations/{integration_id}/propose", response_model=ProposeResponse)
+def propose(integration_id: int, payload: ProposeRequest, request: Request, db: Session = Depends(get_db)):
+    """The agent reads both specs and writes the mapping (with confidence + reason per line)."""
+    integration = get_integration_or_404(integration_id, db)
+    require_editable(integration)
+    if integration.mapping is not None and not payload.replace:
+        raise HTTPException(409, "integration already has a mapping; send replace=true to overwrite it")
+    source, target = service.parse_systems(integration)
+    for name, system in ((payload.source_entity, source), (payload.target_entity, target)):
+        if name is not None and system.entity(name) is None:
+            raise HTTPException(422, f"{system.name} has no entity {name!r}")
+    try:
+        result = run_proposal(integration, request, payload.source_entity, payload.target_entity, payload.instructions)
+    except (LLMError, ProposeError) as exc:
+        db.commit()  # keep FAILED + audit entry
+        raise HTTPException(502, f"proposal failed: {exc}") from exc
+    db.commit()
+    base = mapping_response(integration, request)
+    return ProposeResponse(**base.model_dump(), notes=result.notes, tokens=result.tokens)
 
 
 @router.get("/integrations", response_model=list[IntegrationSummary])

@@ -152,15 +152,20 @@ class _Parser:
                 fields += self._flatten(resolved, f"{path}.", is_required, depth + 1, prop_stack)
                 continue
 
-            example = resolved.get("example", prop.get("example") if isinstance(prop, dict) else None)
-            if example is None and isinstance(resolved.get("examples"), list) and resolved["examples"]:
-                example = resolved["examples"][0]
+            # Keys written next to a $ref describe *this field* and win over the shared schema's.
+            own = prop if isinstance(prop, dict) else {}
+            example = own.get("example", resolved.get("example"))
+            for examples in (own.get("examples"), resolved.get("examples")):
+                if example is None and isinstance(examples, list) and examples:
+                    example = examples[0]
+            description = (own.get("description") or resolved.get("description")
+                           or own.get("title") or resolved.get("title") or "")
             fields.append(
                 FieldSpec(
                     path=path,
                     type=field_type,
                     format=resolved.get("format"),
-                    description=str(resolved.get("description") or resolved.get("title") or ""),
+                    description=str(description),
                     example=example,
                     required=is_required,
                     nullable=nullable,
