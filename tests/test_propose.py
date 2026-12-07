@@ -127,7 +127,7 @@ def test_create_without_propose_flag_uses_setting(client, llm, crm_spec, billing
 
 
 def test_failed_proposal_still_creates_then_retry(client, llm, crm_spec, billing_spec):
-    llm.answers.append(LLMError("Claude credentials missing or invalid"))
+    llm.answers.append(LLMError("Anthropic credentials missing or invalid"))
 
     body = create(client, crm_spec, billing_spec, propose=True)
 

@@ -151,4 +151,4 @@ The LLM is replaced by a fake in all tests, so no API key is needed.
 
 Done: spec parsing, mapping model, AI proposal, review loop, review report, code generation.
 Next: knowledge graph (memory of approved mappings), test runner + AI fix loop, background
-agent runs, demo eval, web UI. See [CLAUDE.md](CLAUDE.md) for the full plan.
+agent runs, demo eval, web UI.

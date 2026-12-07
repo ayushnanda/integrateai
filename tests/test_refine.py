@@ -1,4 +1,4 @@
-"""Refining a mapping from comments (LLM mocked) and the Claude provider wiring."""
+"""Refining a mapping from comments (LLM mocked) and the Anthropic provider wiring."""
 
 from __future__ import annotations
 
@@ -87,7 +87,7 @@ def test_llm_errors_propagate(systems):
         refine_mapping(FakeLLM(LLMError("down")), crm_to_billing_mapping(), *systems, [comment("x")])
 
 
-# -- Claude provider (SDK client stubbed: no network) ----------------------------------------
+# -- Anthropic provider (SDK client stubbed: no network) ----------------------------------------
 
 
 class StubMessages:

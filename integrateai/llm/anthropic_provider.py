@@ -1,4 +1,4 @@
-"""Claude via the official Anthropic SDK, with structured (JSON-schema) output."""
+"""Anthropic LLM provider via the official SDK, with structured (JSON-schema) output."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ class AnthropicProvider:
             try:
                 self._client = anthropic.Anthropic()
             except anthropic.AnthropicError as exc:
-                raise LLMError(f"cannot create Claude client: {exc}") from exc
+                raise LLMError(f"cannot create Anthropic client: {exc}") from exc
         return self._client
 
     def generate_json(self, system: str, prompt: str, schema: dict[str, Any]) -> LLMResponse:
@@ -44,13 +44,13 @@ class AnthropicProvider:
                 fallbacks="default",
             )
         except anthropic.AuthenticationError as exc:
-            raise LLMError("Claude credentials missing or invalid: set ANTHROPIC_API_KEY or run `ant auth login`") from exc
+            raise LLMError("Anthropic credentials missing or invalid: set ANTHROPIC_API_KEY or run `ant auth login`") from exc
         except anthropic.RateLimitError as exc:
-            raise LLMError("Claude rate limit reached; try again shortly") from exc
+            raise LLMError("Anthropic rate limit reached; try again shortly") from exc
         except anthropic.APIStatusError as exc:
-            raise LLMError(f"Claude API error {exc.status_code}: {exc.message}") from exc
+            raise LLMError(f"Anthropic API error {exc.status_code}: {exc.message}") from exc
         except anthropic.APIConnectionError as exc:
-            raise LLMError("cannot reach the Claude API (network error)") from exc
+            raise LLMError("cannot reach the Anthropic API (network error)") from exc
 
         if response.stop_reason == "refusal":
             raise LLMError("the model declined this request")

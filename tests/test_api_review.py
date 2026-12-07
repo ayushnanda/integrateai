@@ -105,7 +105,7 @@ def test_refine_without_open_comments_is_409(client, iid):
 
 def test_refine_failure_is_502_and_audited(client, iid, llm):
     add_comment(client, iid, "x")
-    llm.answers.append(LLMError("Claude API error 529: overloaded"))
+    llm.answers.append(LLMError("Anthropic API error 529: overloaded"))
 
     response = client.post(url(iid, "/refine"), json={})
 
