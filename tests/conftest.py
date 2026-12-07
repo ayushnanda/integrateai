@@ -35,7 +35,13 @@ def settings(tmp_path) -> Settings:
 
 
 @pytest.fixture
-def client(settings) -> TestClient:
-    with TestClient(create_app(settings)) as test_client:
+def llm():
+    """No LLM by default; test modules that need one override this fixture."""
+    return None
+
+
+@pytest.fixture
+def client(settings, llm) -> TestClient:
+    with TestClient(create_app(settings, llm=llm)) as test_client:
         yield test_client
         test_client.app.state.engine.dispose()  # release the SQLite file on Windows

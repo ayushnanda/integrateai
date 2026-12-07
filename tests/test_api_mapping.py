@@ -25,9 +25,9 @@ def set_status(client, integration_id, status):
 
 
 def test_new_integration_has_no_mapping(client, integration_id):
-    assert client.get(f"/api/integrations/{integration_id}/mapping").json() == {
-        "mapping": None, "validation": None,
-    }
+    body = client.get(f"/api/integrations/{integration_id}/mapping").json()
+    assert body["mapping"] is None and body["validation"] is None
+    assert body["version"] == 0 and body["stage"] == "MAPPING"
 
 
 def test_put_mapping_saves_and_validates(client, integration_id):

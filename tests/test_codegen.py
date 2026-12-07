@@ -18,7 +18,7 @@ import pytest
 from integrateai.codegen import CodegenError, comment_text, generate, py_literal
 from integrateai.mapping import MappingSet, transform_record
 from integrateai.specs import parse_openapi
-from tests.fixtures import ada_record, crm_to_billing_mapping
+from tests.fixtures import ada_record, case_mapping, crm_to_billing_mapping
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -122,6 +122,8 @@ def test_generated_tests_catch_a_broken_connector(systems, tmp_path):
 
 PARITY_RECORDS = [
     ada_record(),
+    ada_record() | {"address": {"country": "US"}},
+    ada_record() | {"address": {"country": "FR"}, "status": "vip"},
     ada_record() | {"status": "churned"},
     ada_record() | {"full_name": "Cher", "phone": None, "address": {}},
     ada_record() | {"full_name": "Grace Brewster Hopper", "email_address": "GRACE@X.COM"},
@@ -130,7 +132,7 @@ PARITY_RECORDS = [
 ]
 
 
-@pytest.mark.parametrize("make_mapping", [crm_to_billing_mapping, kitchen_sink_mapping])
+@pytest.mark.parametrize("make_mapping", [crm_to_billing_mapping, kitchen_sink_mapping, case_mapping])
 def test_generated_transform_matches_engine(systems, tmp_path, make_mapping):
     mapping = make_mapping()
     code = generate(mapping, *systems)

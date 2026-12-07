@@ -219,3 +219,19 @@ def concat(values, separator=" "):
 
 def constant(value):
     return value
+
+
+def case(record, rules):
+    """First rule whose `when` holds gives the value: a fixed value or another field's value.
+
+    rules: [{"when": {"field", "op", "value"}, "then": {"value": X} | {"field": path}}]
+    Returns None when no rule matches (the line's default then applies).
+    """
+    for rule in rules:
+        when = rule["when"]
+        if check(record, when["field"], when["op"], when.get("value")):
+            then = rule["then"]
+            if then.get("field") is not None:
+                return get_path(record, then["field"])
+            return then.get("value")
+    return None

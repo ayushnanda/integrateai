@@ -9,12 +9,14 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 
+from integrateai.api.review_routes import router as review_router
 from integrateai.api.routes import router
 from integrateai.config import Settings
+from integrateai.llm import LLMClient
 from integrateai.store import init_db, make_engine, make_session_factory
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, llm: LLMClient | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     engine = make_engine(settings.database_url)
     init_db(engine)
@@ -23,7 +25,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.engine = engine
     app.state.session_factory = make_session_factory(engine)
+    app.state.llm = llm  # None → built from settings on first use (tests inject a fake)
     app.include_router(router)
+    app.include_router(review_router)
 
     @app.get("/health")
     def health() -> dict[str, str]:

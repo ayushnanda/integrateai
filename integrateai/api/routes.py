@@ -1,20 +1,17 @@
-"""REST routes for integrations."""
+"""REST routes for integrations: create/list/get, specs, mapping, preview, code."""
 
 from __future__ import annotations
 
 import io
 import json
-import time
 import zipfile
 from collections.abc import Iterator
-from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from integrateai.api.schemas import (
-    AuditEntry,
     IntegrationCreate,
     IntegrationDetail,
     IntegrationSummary,
@@ -23,10 +20,9 @@ from integrateai.api.schemas import (
     PreviewResponse,
     Systems,
 )
-from integrateai.codegen import CodegenError, generate
 from integrateai.mapping import MappingError, MappingSet, sample_record, transform_record, validate_mapping
-from integrateai.specs import SystemSpec, parse_openapi
-from integrateai.store.models import Integration, IntegrationStatus, utcnow
+from integrateai.review import service
+from integrateai.store.models import Integration, IntegrationStatus
 
 router = APIRouter(prefix="/api")
 
@@ -46,8 +42,31 @@ def get_integration_or_404(integration_id: int, db: Session) -> Integration:
     return integration
 
 
-def parse_systems(integration: Integration) -> tuple[SystemSpec, SystemSpec]:
-    return parse_openapi(integration.source_spec), parse_openapi(integration.target_spec)
+def require_editable(integration: Integration) -> None:
+    if integration.status in MAPPING_LOCKED:
+        raise HTTPException(409, f"integration cannot be changed while status is {integration.status.value}")
+
+
+def require_mapping(integration: Integration) -> MappingSet:
+    mapping = service.load_mapping(integration)
+    if mapping is None:
+        raise HTTPException(409, "integration has no mapping yet")
+    return mapping
+
+
+def mapping_response(integration: Integration, request: Request, codegen_error: str | None = None) -> MappingResponse:
+    mapping = service.load_mapping(integration)
+    if mapping is None:
+        return MappingResponse(stage=integration.review_stage)
+    threshold = request.app.state.settings.low_confidence_threshold
+    return MappingResponse(
+        mapping=mapping,
+        validation=validate_mapping(mapping, *service.parse_systems(integration), threshold),
+        version=len(integration.mapping_versions),
+        stage=integration.review_stage,
+        line_approved=service.line_status(integration, mapping),
+        codegen_error=codegen_error,
+    )
 
 
 @router.post("/integrations", response_model=IntegrationDetail, status_code=201)
@@ -76,90 +95,56 @@ def get_integration(integration_id: int, db: Session = Depends(get_db)) -> Integ
 @router.get("/integrations/{integration_id}/systems", response_model=Systems)
 def get_systems(integration_id: int, db: Session = Depends(get_db)) -> Systems:
     """Both specs, parsed: the field lists the mapping editor draws lines between."""
-    source, target = parse_systems(get_integration_or_404(integration_id, db))
+    source, target = service.parse_systems(get_integration_or_404(integration_id, db))
     return Systems(source=source, target=target)
 
 
 @router.get("/integrations/{integration_id}/mapping", response_model=MappingResponse)
 def get_mapping(integration_id: int, request: Request, db: Session = Depends(get_db)) -> MappingResponse:
-    integration = get_integration_or_404(integration_id, db)
-    if integration.mapping is None:
-        return MappingResponse()
-    mapping = MappingSet.model_validate(integration.mapping)
-    threshold = request.app.state.settings.low_confidence_threshold
-    return MappingResponse(mapping=mapping, validation=validate_mapping(mapping, *parse_systems(integration), threshold))
+    return mapping_response(get_integration_or_404(integration_id, db), request)
 
 
 @router.put("/integrations/{integration_id}/mapping", response_model=MappingResponse)
 def put_mapping(
-    integration_id: int, payload: MappingSet, request: Request, db: Session = Depends(get_db)
+    integration_id: int, payload: MappingSet, request: Request,
+    summary: str = "edited by reviewer", db: Session = Depends(get_db),
 ) -> MappingResponse:
     """Replace the whole mapping (the editor always saves its full state).
 
-    Any generated code was built from the old mapping, so it is cleared: it will
-    be regenerated and retested from the new one.
+    Saved as a new version. Before the mapping is approved, any code is cleared;
+    after, the code is regenerated so it always matches the mapping.
     """
     integration = get_integration_or_404(integration_id, db)
-    if integration.status in MAPPING_LOCKED:
-        raise HTTPException(409, f"mapping cannot be edited while status is {integration.status.value}")
+    require_editable(integration)
 
-    threshold = request.app.state.settings.low_confidence_threshold
-    report = validate_mapping(payload, *parse_systems(integration), threshold)
+    settings = request.app.state.settings
+    report = validate_mapping(payload, *service.parse_systems(integration), settings.low_confidence_threshold)
     if not report.ok:
         raise HTTPException(422, {"message": "mapping has errors", "validation": report.model_dump()})
 
-    warnings = len(report.issues)
-    entry = AuditEntry(
-        node="human_edit_mapping",
-        input_summary=f"{len(payload.mappings)} lines, {len(payload.filters)} filters",
-        output_summary=f"saved with {warnings} warning(s); generated code cleared",
-        at=utcnow(),
+    outcome = service.save_mapping(integration, payload, author="human", summary=summary,
+                                   template_dir=settings.template_dir)
+    service.add_audit(
+        integration, "human_edit_mapping",
+        f"{len(payload.mappings)} lines, {len(payload.filters)} filters",
+        f"version {outcome.version}: +{len(outcome.diff.added)} -{len(outcome.diff.removed)} "
+        f"~{len(outcome.diff.changed)}; {len(report.issues)} warning(s)",
     )
-    integration.mapping = payload.model_dump(mode="json")
-    integration.status = IntegrationStatus.DRAFT
-    integration.generated_code = None
-    integration.generated_tests = None
-    integration.test_results = None
-    integration.audit_trail = [*integration.audit_trail, entry.model_dump(mode="json")]
     db.commit()
-    return MappingResponse(mapping=payload, validation=report)
+    return mapping_response(integration, request, outcome.codegen_error)
 
 
 @router.post("/integrations/{integration_id}/generate", response_model=IntegrationDetail)
 def generate_code(integration_id: int, request: Request, db: Session = Depends(get_db)) -> Integration:
-    """Render connector + tests from the saved mapping with the Jinja2 templates."""
+    """Render connector + tests from the saved mapping (also happens on mapping approval)."""
     integration = get_integration_or_404(integration_id, db)
-    if integration.mapping is None:
-        raise HTTPException(409, "integration has no mapping yet")
+    require_mapping(integration)
     if integration.status == IntegrationStatus.RUNNING:
         raise HTTPException(409, "integration is running")
-
-    settings = request.app.state.settings
-    mapping = MappingSet.model_validate(integration.mapping)
-    started = time.perf_counter()
-    try:
-        code = generate(
-            mapping,
-            *parse_systems(integration),
-            name=integration.name,
-            template_dir=Path(settings.template_dir) if settings.template_dir else None,
-        )
-    except CodegenError as exc:
-        raise HTTPException(422, str(exc)) from exc
-
-    entry = AuditEntry(
-        node="generate_code",
-        input_summary=f"{len(mapping.mappings)} mapping lines",
-        output_summary=f"connector {len(code.connector.splitlines())} lines, "
-                       f"tests {len(code.tests.splitlines())} lines",
-        duration_ms=round((time.perf_counter() - started) * 1000, 1),
-        at=utcnow(),
-    )
-    integration.generated_code = code.connector
-    integration.generated_tests = code.tests
-    integration.test_results = None  # new code, not yet tested
-    integration.audit_trail = [*integration.audit_trail, entry.model_dump(mode="json")]
+    error = service.regenerate(integration, request.app.state.settings.template_dir)
     db.commit()
+    if error:
+        raise HTTPException(422, error)
     return integration
 
 
@@ -188,12 +173,10 @@ def preview_mapping(
 ) -> PreviewResponse:
     """Run the saved mapping on one record, so the reviewer sees real output."""
     integration = get_integration_or_404(integration_id, db)
-    if integration.mapping is None:
-        raise HTTPException(409, "integration has no mapping yet")
-    mapping = MappingSet.model_validate(integration.mapping)
+    mapping = require_mapping(integration)
     record = payload.record
     if record is None:
-        source, _ = parse_systems(integration)
+        source, _ = service.parse_systems(integration)
         record = sample_record(source.entity(mapping.source_entity))
     try:
         output = transform_record(mapping, record)

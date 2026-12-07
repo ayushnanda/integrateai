@@ -6,6 +6,8 @@ lines in the UI), what the knowledge graph remembers, and what codegen renders.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from typing import Any, Literal, NamedTuple
 
@@ -13,8 +15,9 @@ from pydantic import BaseModel, Field, model_validator
 
 
 class TransformInfo(NamedTuple):
-    # one: 1 source → 1 target; split: 1 → 2+; concat: 2+ → 1; constant: 0 → 1
-    kind: Literal["one", "split", "concat", "constant"]
+    # one: 1 source → 1 target; split: 1 → 2+; concat: 2+ → 1; constant: 0 → 1;
+    # case: ordered "if value X then A" rules over any source fields → 1 target
+    kind: Literal["one", "split", "concat", "constant", "case"]
     required_params: frozenset[str] = frozenset()
     optional_params: frozenset[str] = frozenset()
     description: str = ""
@@ -40,11 +43,15 @@ TRANSFORMS: dict[str, TransformInfo] = {
     "split": _t("split", optional=["separator"], description="Split one field into several"),
     "concat": _t("concat", optional=["separator"], description="Join several fields into one"),
     "constant": _t("constant", ["value"], description="Always the same value"),
+    "case": _t("case", ["rules"], description=(
+        "Ordered rules: the first whose `when` holds gives the value; none → the line's default. "
+        'rules: [{"when": {condition}, "then": {"value": X} or {"field": "source.path"}}]'
+    )),
 }
 
 TransformName = Literal[
     "copy", "lowercase", "uppercase", "strip", "to_string", "to_int", "to_float", "to_bool",
-    "date_format", "map_values", "split", "concat", "constant",
+    "date_format", "map_values", "split", "concat", "constant", "case",
 ]
 
 ConditionOp = Literal[
@@ -91,12 +98,15 @@ class FieldMapping(BaseModel):
     @model_validator(mode="after")
     def _shape_matches_transform(self) -> FieldMapping:
         info = TRANSFORMS[self.transform]
+        if info.kind == "case":
+            self._check_case_rules()
         n_src, n_tgt = len(self.sources), len(self.targets)
         expected = {
             "one": (n_src == 1 and n_tgt == 1, "exactly 1 source and 1 target"),
             "split": (n_src == 1 and n_tgt >= 2, "1 source and at least 2 targets"),
             "concat": (n_src >= 2 and n_tgt == 1, "at least 2 sources and 1 target"),
             "constant": (n_src == 0 and n_tgt == 1, "no sources and 1 target"),
+            "case": (n_tgt == 1, "exactly 1 target"),
         }
         ok, wanted = expected[info.kind]
         if not ok:
@@ -112,6 +122,32 @@ class FieldMapping(BaseModel):
             raise ValueError(f"transform {self.transform!r} does not take params: {sorted(unknown)}")
         self._check_param_types()
         return self
+
+    def _check_case_rules(self) -> None:
+        rules = self.params.get("rules")
+        if not isinstance(rules, list) or not rules:
+            raise ValueError("case needs a non-empty list of rules")
+        read: list[str] = []
+        for number, rule in enumerate(rules, start=1):
+            if not isinstance(rule, dict) or set(rule) != {"when", "then"}:
+                raise ValueError(f"case rule {number} must have exactly 'when' and 'then'")
+            when = Condition.model_validate(rule["when"])
+            then = rule["then"]
+            has_field = isinstance(then, dict) and then.get("field") is not None
+            has_value = isinstance(then, dict) and "value" in then
+            if has_field == has_value:
+                raise ValueError(f"case rule {number}: 'then' needs either a 'value' or a 'field'")
+            read += [when.field] + ([then["field"]] if has_field else [])
+        # The fields the rules read *are* this line's sources (the editor draws them
+        # as lines). Merged deterministically, so re-validating gives the same result.
+        self.sources = list(dict.fromkeys([*self.sources, *read]))
+
+    def fingerprint(self) -> str:
+        """Hash of what the line *does*; an approval is only valid for this exact content."""
+        content = self.model_dump(
+            mode="json", include={"sources", "targets", "transform", "params", "condition", "default"}
+        )
+        return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()[:16]
 
     def _check_param_types(self) -> None:
         p = self.params

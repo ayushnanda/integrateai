@@ -30,6 +30,48 @@ def crm_to_billing_mapping(**overrides) -> MappingSet:
     return MappingSet.model_validate(data)
 
 
+def case_mapping() -> MappingSet:
+    """'If value X then A, if value Y then B' rules (case transform)."""
+    return crm_to_billing_mapping(filters=[], mappings=[
+        {"id": "name", "sources": ["full_name"], "targets": ["first_name", "last_name"], "transform": "split"},
+        {"id": "plan", "targets": ["plan"], "transform": "case", "default": "basic", "params": {"rules": [
+            {"when": {"field": "address.country", "op": "in", "value": ["US", "CA"]}, "then": {"value": "pro"}},
+            {"when": {"field": "status", "op": "equals", "value": "vip"}, "then": {"value": "pro"}},
+        ]}},
+        {"id": "cc", "targets": ["country_code"], "transform": "case", "params": {"rules": [
+            {"when": {"field": "address.country", "op": "equals", "value": "GB"}, "then": {"value": "UK"}},
+            {"when": {"field": "address.country", "op": "not_empty"}, "then": {"field": "address.country"}},
+        ]}},
+    ])
+
+
+class FakeLLM:
+    """Scripted stand-in for a real model: returns (or raises) the queued answers in order."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.prompts: list[str] = []
+
+    def generate_json(self, system, prompt, schema):
+        import json
+
+        from integrateai.llm import LLMResponse
+
+        self.prompts.append(prompt)
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return LLMResponse(answer if isinstance(answer, str) else json.dumps(answer), 120, 80)
+
+
+def refine_answer(mapping: MappingSet, changes=(), replies=()) -> dict:
+    return {
+        "mapping_json": mapping.model_dump_json(),
+        "changes": [{"line_id": i, "summary": s} for i, s in changes],
+        "replies": [{"comment_id": c, "resolved": r, "reply": t} for c, r, t in replies],
+    }
+
+
 def ada_record() -> dict:
     from demo.minicrm import CUSTOMERS
 

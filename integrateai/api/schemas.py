@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from integrateai.mapping import MappingSet, ValidationReport
+from integrateai.review import MappingDiff
+from integrateai.review.refine import CommentReply, LineChange
 from integrateai.specs import SystemSpec, parse_openapi
 from integrateai.store.models import IntegrationStatus
 
@@ -66,6 +68,35 @@ class Systems(BaseModel):
 class MappingResponse(BaseModel):
     mapping: MappingSet | None = None
     validation: ValidationReport | None = None
+    version: int = 0
+    stage: str = "MAPPING"
+    line_approved: dict[str, bool] = {}  # line id → approved (False once the line changes)
+    codegen_error: str | None = None  # set if code had to be regenerated and that failed
+
+
+class RefineRequest(BaseModel):
+    comment_ids: list[str] | None = None  # None = all open comments
+
+
+class RefineResponse(MappingResponse):
+    diff: MappingDiff
+    changes: list[LineChange]
+    replies: list[CommentReply]
+    tokens: int
+
+
+class Decision(BaseModel):
+    reviewer: str = Field(default="reviewer", min_length=1, max_length=100)
+    notes: str = Field(default="", max_length=4000)
+
+
+class Rejection(BaseModel):
+    reviewer: str = Field(default="reviewer", min_length=1, max_length=100)
+    reason: str = Field(min_length=1, max_length=4000)
+
+
+class CommentStatusUpdate(BaseModel):
+    status: Literal["open", "resolved"]
 
 
 class PreviewRequest(BaseModel):
@@ -85,6 +116,7 @@ class IntegrationSummary(BaseModel):
     id: int
     name: str
     status: IntegrationStatus
+    review_stage: str
     created_at: datetime
 
 

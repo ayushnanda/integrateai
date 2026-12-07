@@ -26,6 +26,8 @@ def evaluate_line(line: FieldMapping, record: dict[str, Any]) -> list[Any]:
         return fn(rt.get_path(record, line.sources[0]), parts=len(line.targets), **line.params)
     if kind == "concat":
         return [fn([rt.get_path(record, s) for s in line.sources], **line.params)]
+    if kind == "case":
+        return [fn(record, **line.params)]
     return [fn(**line.params)]  # constant
 
 

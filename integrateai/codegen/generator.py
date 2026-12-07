@@ -112,6 +112,19 @@ def render_line(line: FieldMapping) -> dict[str, Any]:
         values = ", ".join(_source(s) for s in line.sources)
         call = f"concat([{values}]{_kwargs(line.params)})"
         statements = [f"put(out, {py_literal(line.targets[0])}, {call}{default})"]
+    elif kind == "case":
+        # Rendered as a plain if/elif/else chain: the clearest form for a reader.
+        target = py_literal(line.targets[0])
+        statements = []
+        for i, rule in enumerate(line.params["rules"]):
+            when, then = rule["when"], rule["then"]
+            keyword = "if" if i == 0 else "elif"
+            test = (f"check(record, {py_literal(when['field'])}, {py_literal(when['op'])}, "
+                    f"{py_literal(when.get('value'))})")
+            value = _source(then["field"]) if then.get("field") is not None else py_literal(then.get("value"))
+            statements += [f"{keyword} {test}:", f"    put(out, {target}, {value}{default})"]
+        if line.default is not None:
+            statements += ["else:", f"    put(out, {target}, None{default})"]
     else:  # constant
         call = f"constant({_kwargs(line.params).lstrip(', ')})"
         statements = [f"put(out, {py_literal(line.targets[0])}, {call}{default})"]

@@ -62,7 +62,7 @@ def test_list_is_newest_first_and_summary_only(client):
     listed = client.get("/api/integrations").json()
 
     assert [item["id"] for item in listed] == [second["id"], first["id"]]
-    assert set(listed[0]) == {"id", "name", "status", "created_at"}
+    assert set(listed[0]) == {"id", "name", "status", "review_stage", "created_at"}
 
 
 def test_list_empty(client):

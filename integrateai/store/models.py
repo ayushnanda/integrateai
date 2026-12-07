@@ -65,7 +65,13 @@ class Integration(Base):
         Enum(IntegrationStatus, native_enum=False, length=20),
         default=IntegrationStatus.NEW,
     )
-    mapping: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)  # a MappingSet
+    mapping: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)  # current MappingSet
+    # Review loop (see integrateai.review): every saved mapping is a version; comments
+    # are overall or per line; a line approval is the fingerprint of the approved content.
+    review_stage: Mapped[str] = mapped_column(String(20), default="MAPPING")
+    mapping_versions: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    comments: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    line_approvals: Mapped[dict[str, str]] = mapped_column(JSON, default=dict)
     generated_code: Mapped[str | None] = mapped_column(Text, nullable=True)
     generated_tests: Mapped[str | None] = mapped_column(Text, nullable=True)
     test_results: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
