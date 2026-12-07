@@ -65,7 +65,7 @@ class Integration(Base):
         Enum(IntegrationStatus, native_enum=False, length=20),
         default=IntegrationStatus.NEW,
     )
-    mappings: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    mapping: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)  # a MappingSet
     generated_code: Mapped[str | None] = mapped_column(Text, nullable=True)
     generated_tests: Mapped[str | None] = mapped_column(Text, nullable=True)
     test_results: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)

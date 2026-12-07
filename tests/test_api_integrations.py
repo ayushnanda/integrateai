@@ -28,7 +28,7 @@ def test_create_returns_new_integration_with_empty_results(client):
     assert body["status"] == "NEW"
     assert body["source_spec"]["info"]["title"] == "MiniCRM"
     assert body["target_spec"]["info"]["title"] == "MiniBilling"
-    assert body["mappings"] == []
+    assert body["mapping"] is None
     assert body["audit_trail"] == []
     assert body["generated_code"] is None
     assert body["test_results"] is None

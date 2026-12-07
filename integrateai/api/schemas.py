@@ -7,16 +7,9 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from integrateai.mapping import MappingSet, ValidationReport
 from integrateai.specs import SystemSpec, parse_openapi
 from integrateai.store.models import IntegrationStatus
-
-
-class FieldMapping(BaseModel):
-    source_field: str
-    target_field: str
-    transform: str = "copy"
-    confidence: float = Field(ge=0.0, le=1.0)
-    from_memory: bool = False
 
 
 class TestResults(BaseModel):
@@ -70,6 +63,22 @@ class Systems(BaseModel):
     target: SystemSpec
 
 
+class MappingResponse(BaseModel):
+    mapping: MappingSet | None = None
+    validation: ValidationReport | None = None
+
+
+class PreviewRequest(BaseModel):
+    # Omit to preview against a sample record built from the source spec.
+    record: dict[str, Any] | None = None
+
+
+class PreviewResponse(BaseModel):
+    input: dict[str, Any]
+    output: dict[str, Any] | None
+    skipped: bool  # True when a filter excluded the record
+
+
 class IntegrationSummary(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -82,7 +91,7 @@ class IntegrationSummary(BaseModel):
 class IntegrationDetail(IntegrationSummary):
     source_spec: dict[str, Any]
     target_spec: dict[str, Any]
-    mappings: list[FieldMapping] = []
+    mapping: MappingSet | None = None
     generated_code: str | None = None
     generated_tests: str | None = None
     test_results: TestResults | None = None
