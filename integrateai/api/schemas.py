@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from integrateai.mapping import MappingSet, ValidationReport
 from integrateai.review import MappingDiff
@@ -39,13 +39,19 @@ class AuditEntry(BaseModel):
 
 
 class IntegrationCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=200)
-    source_spec: dict[str, Any]
-    target_spec: dict[str, Any]
+    """Give each system as a URL (its Swagger page or spec URL) or as the spec itself."""
+
+    name: str | None = Field(default=None, max_length=200)  # default: "Source → Target"
+    source_url: str | None = None
+    target_url: str | None = None
+    source_spec: dict[str, Any] | None = None
+    target_spec: dict[str, Any] | None = None
 
     @field_validator("name")
     @classmethod
-    def _strip_name(cls, value: str) -> str:
+    def _strip_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         value = value.strip()
         if not value:
             raise ValueError("name must not be blank")
@@ -53,11 +59,21 @@ class IntegrationCreate(BaseModel):
 
     @field_validator("source_spec", "target_spec")
     @classmethod
-    def _parseable_openapi(cls, spec: dict[str, Any]) -> dict[str, Any]:
+    def _parseable_openapi(cls, spec: dict[str, Any] | None) -> dict[str, Any] | None:
         # Parse at upload time so a broken spec fails now, not halfway through a run.
         # SpecError is a ValueError, so Pydantic turns it into a 422 with the message.
-        parse_openapi(spec)
+        if spec is not None:
+            parse_openapi(spec)
         return spec
+
+    @model_validator(mode="after")
+    def _one_source_per_side(self) -> IntegrationCreate:
+        for side in ("source", "target"):
+            has_url = bool(getattr(self, f"{side}_url"))
+            has_spec = getattr(self, f"{side}_spec") is not None
+            if has_url == has_spec:
+                raise ValueError(f"give either {side}_url or {side}_spec (exactly one)")
+        return self
 
 
 class Systems(BaseModel):
@@ -121,6 +137,8 @@ class IntegrationSummary(BaseModel):
 
 
 class IntegrationDetail(IntegrationSummary):
+    source_url: str | None = None
+    target_url: str | None = None
     source_spec: dict[str, Any]
     target_spec: dict[str, Any]
     mapping: MappingSet | None = None

@@ -22,6 +22,8 @@ from integrateai.api.schemas import (
 )
 from integrateai.mapping import MappingError, MappingSet, sample_record, transform_record, validate_mapping
 from integrateai.review import service
+from integrateai.specs import SpecError, parse_openapi
+from integrateai.specs.fetch import SpecFetchError, fetch_spec
 from integrateai.store.models import Integration, IntegrationStatus
 
 router = APIRouter(prefix="/api")
@@ -69,12 +71,29 @@ def mapping_response(integration: Integration, request: Request, codegen_error: 
     )
 
 
+def _load_spec(url: str | None, spec: dict | None, side: str) -> dict:
+    if spec is not None:
+        return spec
+    try:
+        doc = fetch_spec(url)
+        parse_openapi(doc)
+    except (SpecFetchError, SpecError) as exc:
+        raise HTTPException(422, f"{side}: {exc}") from exc
+    return doc
+
+
 @router.post("/integrations", response_model=IntegrationDetail, status_code=201)
 def create_integration(payload: IntegrationCreate, db: Session = Depends(get_db)) -> Integration:
+    """Create from two URLs (Swagger page or spec URL) or two specs. Specs are fetched now."""
+    source_spec = _load_spec(payload.source_url, payload.source_spec, "source")
+    target_spec = _load_spec(payload.target_url, payload.target_spec, "target")
+    name = payload.name or f"{source_spec['info']['title']} → {target_spec['info']['title']}"
     integration = Integration(
-        name=payload.name,
-        source_spec=payload.source_spec,
-        target_spec=payload.target_spec,
+        name=name[:200],
+        source_url=payload.source_url,
+        target_url=payload.target_url,
+        source_spec=source_spec,
+        target_spec=target_spec,
     )
     db.add(integration)
     db.commit()

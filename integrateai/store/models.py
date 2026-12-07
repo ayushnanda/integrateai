@@ -58,6 +58,8 @@ class Integration(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(200))
+    source_url: Mapped[str | None] = mapped_column(String(2000), nullable=True)  # where the spec came from
+    target_url: Mapped[str | None] = mapped_column(String(2000), nullable=True)
     source_spec: Mapped[dict[str, Any]] = mapped_column(JSON)
     target_spec: Mapped[dict[str, Any]] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
