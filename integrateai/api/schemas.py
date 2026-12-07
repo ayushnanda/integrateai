@@ -7,6 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from integrateai.specs import SystemSpec, parse_openapi
 from integrateai.store.models import IntegrationStatus
 
 
@@ -57,14 +58,16 @@ class IntegrationCreate(BaseModel):
 
     @field_validator("source_spec", "target_spec")
     @classmethod
-    def _looks_like_openapi(cls, spec: dict[str, Any]) -> dict[str, Any]:
-        # A cheap shape check so obvious mistakes fail at upload time.
-        # Full parsing (and its errors) happens in integrateai.specs.
-        if "openapi" not in spec:
-            raise ValueError("spec must be an OpenAPI 3 document (missing 'openapi' key)")
-        if not isinstance(spec.get("paths"), dict):
-            raise ValueError("spec must contain a 'paths' object")
+    def _parseable_openapi(cls, spec: dict[str, Any]) -> dict[str, Any]:
+        # Parse at upload time so a broken spec fails now, not halfway through a run.
+        # SpecError is a ValueError, so Pydantic turns it into a 422 with the message.
+        parse_openapi(spec)
         return spec
+
+
+class Systems(BaseModel):
+    source: SystemSpec
+    target: SystemSpec
 
 
 class IntegrationSummary(BaseModel):

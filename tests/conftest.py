@@ -15,6 +15,20 @@ def minimal_spec(title: str = "Sample") -> dict:
     }
 
 
+@pytest.fixture(scope="session")
+def crm_spec() -> dict:
+    from demo.minicrm import app
+
+    return app.openapi()
+
+
+@pytest.fixture(scope="session")
+def billing_spec() -> dict:
+    from demo.minibilling import app
+
+    return app.openapi()
+
+
 @pytest.fixture
 def settings(tmp_path) -> Settings:
     return Settings(database_url=f"sqlite:///{tmp_path / 'test.db'}")

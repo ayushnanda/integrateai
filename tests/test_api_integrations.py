@@ -50,7 +50,7 @@ def test_create_rejects_non_openapi_spec(client):
 
 
 def test_create_rejects_spec_without_paths(client):
-    response = create(client, target={"openapi": "3.1.0", "info": {}})
+    response = create(client, target={"openapi": "3.1.0", "info": {"title": "No paths"}})
     assert response.status_code == 422
     assert "paths" in response.text
 
@@ -76,6 +76,29 @@ def test_get_returns_full_details(client):
 
     assert fetched.status_code == 200
     assert fetched.json() == created
+
+
+def test_create_rejects_unparseable_spec(client):
+    bad = minimal_spec() | {"paths": {"/x": {"get": {"responses": {"200": {"content": {
+        "application/json": {"schema": {"$ref": "#/components/schemas/Missing"}}}}}}}}}
+    response = create(client, source=bad)
+    assert response.status_code == 422
+    assert "unresolvable" in response.text
+
+
+def test_systems_returns_parsed_specs(client, crm_spec, billing_spec):
+    created = create(client, source=crm_spec, target=billing_spec).json()
+
+    systems = client.get(f"/api/integrations/{created['id']}/systems").json()
+
+    assert systems["source"]["name"] == "MiniCRM"
+    assert systems["target"]["name"] == "MiniBilling"
+    paths = [f["path"] for f in systems["source"]["entities"]["Customer"]["fields"]]
+    assert "address.city" in paths
+
+
+def test_systems_unknown_id_is_404(client):
+    assert client.get("/api/integrations/42/systems").status_code == 404
 
 
 def test_get_unknown_id_is_404(client):

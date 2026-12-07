@@ -8,7 +8,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from integrateai.api.schemas import IntegrationCreate, IntegrationDetail, IntegrationSummary
+from integrateai.api.schemas import IntegrationCreate, IntegrationDetail, IntegrationSummary, Systems
+from integrateai.specs import parse_openapi
 from integrateai.store.models import Integration
 
 router = APIRouter(prefix="/api")
@@ -47,3 +48,13 @@ def list_integrations(db: Session = Depends(get_db)) -> list[Integration]:
 @router.get("/integrations/{integration_id}", response_model=IntegrationDetail)
 def get_integration(integration_id: int, db: Session = Depends(get_db)) -> Integration:
     return get_integration_or_404(integration_id, db)
+
+
+@router.get("/integrations/{integration_id}/systems", response_model=Systems)
+def get_systems(integration_id: int, db: Session = Depends(get_db)) -> Systems:
+    """Both specs, parsed: the field lists the mapping editor draws lines between."""
+    integration = get_integration_or_404(integration_id, db)
+    return Systems(
+        source=parse_openapi(integration.source_spec),
+        target=parse_openapi(integration.target_spec),
+    )
