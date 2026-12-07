@@ -1,176 +1,154 @@
-# IncidentPilot
+# IntegrateAI
 
-**An AI on-call agent for backend incidents.** You give it the error log of a failing service. The agent:
+An AI agent that connects two systems from their API specs.
 
-1. analyzes the logs (Log Analyzer skill),
-2. checks the database for affected records (DB Query skill, read-only),
-3. finds the recent git commit that most likely caused the error,
-4. drafts a root cause analysis (RCA) with a suggested fix.
+Give it two Swagger / OpenAPI URLs (a **source** and a **target**). It reads both APIs, lets
+an AI propose a **field mapping** with a confidence score per line, and lets a human review
+it (comments, edits, AI refine). Once the mapping is approved, it generates a Python
+**connector + pytest tests** from templates.
 
-A human then reviews it and approves or rejects it. Reports go out by email: drafts to the reviewers, approved reports to the team.
-
-It works with **Claude or OpenAI** (or any OpenAI-compatible model server), selected by one environment variable.
-
-```text
-$ incidentpilot analyze --service demo-orders-service --log logs/demo-orders-service.log --title "Checkout failing"
-Investigating with anthropic claude-opus-5-5 (up to 10 tool calls)...
-
-Root cause (90% confidence): applyDiscount now dereferences the discount code without a null check ...
-Most likely commit: 266aa1d316 "Normalize discount codes and round discounted totals" by Priya Sharma
-
-Draft report: rca/20261208-101500-checkout-failing/report.md
-Emailed to reviewers: oncall@example.com
-Review it, then: incidentpilot approve rca/20261208-101500-checkout-failing --by <name>   (or reject)
 ```
-
-## How it works
-
-```mermaid
-flowchart LR
-    U[Engineer] -- "analyze --service X --log file" --> W[Workflow]
-    W --> A{{Agent loop<br/>Claude or OpenAI}}
-    A -- load_skill / run_skill_script --> S1[log-analyzer skill]
-    A -- load_skill / run_skill_script --> S2[db-query skill<br/>read-only MongoDB]
-    A -- find_commits / get_commit_diff --> G[(Git history)]
-    A -- submit_rca --> V[Validate RCA<br/>commits must exist]
-    V --> R[report.md + investigation.json<br/>status DRAFT]
-    R -- email --> RV[Reviewers]
-    RV -- "approve / reject" --> R
-    R -- approved: email --> T[Team]
+source URL ─┐
+            ├─► parse specs ─► AI proposes mapping ─► human review ─► approve ─► generate code
+target URL ─┘                 (confidence per line)   (comment / edit /           (connector.py
+                                                       AI refine / versions)        + tests)
 ```
-
-- **The model drives the investigation.** It decides which skill to use, which queries to run and which diffs to read, and when it has enough evidence.
-- **The code enforces the rules.** The model is not trusted with these:
-  - a hard tool-call budget;
-  - read-only tools only;
-  - schema validation of the RCA;
-  - every blamed commit must exist in git (one corrective retry);
-  - a full audit trail of every tool call.
-- **Nothing is applied automatically.** The fix is a suggestion in the report. A person edits the report, then approves or rejects it.
-
-### Skills
-
-The two capabilities are [agent skills](skills/): folders holding a `SKILL.md` (front matter plus instructions) and scripts, the same format Claude Code uses.
-
-The agent works in three steps:
-
-1. It first sees only each skill's name and description.
-2. It loads the full instructions with `load_skill` when it decides a skill is relevant.
-3. It runs the skill's scripts with `run_skill_script`.
-
-| Skill | What it does |
-|---|---|
-| [log-analyzer](skills/log-analyzer/SKILL.md) | Groups errors by root cause (exception type + top application frames) for Spring Boot/Logback text logs and JSON logs. Reports count, first/last seen and the source files in the stack trace. Can also search the log. |
-| [db-query](skills/db-query/SKILL.md) | Read-only MongoDB `describe` / `count` / `find` / `aggregate` against an allowlist of collections. Write and cross-collection operators are rejected, and results are size- and time-bounded with sensitive fields masked. |
-
-Skill scripts run as separate processes:
-
-- with no shell and a fixed interpreter;
-- only scripts inside the skill's own `scripts/` folder can run;
-- a minimal environment: API keys and SMTP passwords are not passed through, and the incident context comes in as `INCIDENTPILOT_*` variables;
-- a timeout and bounded output.
-
-To add a capability, add a folder: the agent discovers it on the next run.
 
 ## Quick start
 
-```bash
-python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
-pip install -e ".[dev]"
-
-ant auth login            # or: export ANTHROPIC_API_KEY=...   (or set LLM_PROVIDER=openai, see below)
-
-python -m demo            # builds repos/demo-orders-service (a service with 10 seeded bugs) and a log file
-incidentpilot analyze --service demo-orders-service --log logs/demo-orders-service.log \
-    --title "Checkout failing" --from 2026-11-03T15:00:00Z --to 2026-11-04T00:00:00Z --no-db --no-email
-```
-
-Open the printed `report.md`, edit it if needed, then:
+Requires Python 3.11+.
 
 ```bash
-incidentpilot approve rca/<report-folder> --by "Your Name" --notes "Fix in PR #123"
-incidentpilot reject  rca/<report-folder> --by "Your Name" --reason "Wrong commit, see ..."
+python -m venv .venv
+.venv\Scripts\activate            # Windows  (macOS/Linux: source .venv/bin/activate)
+pip install -r requirements-dev.txt
+
+set ANTHROPIC_API_KEY=sk-...      # Windows  (macOS/Linux: export ANTHROPIC_API_KEY=sk-...)
+uvicorn integrateai.main:app --reload
 ```
 
-To let the agent query the database, run MongoDB, set `DEMO_MONGO_URI=mongodb://localhost:27017` and rerun `python -m demo` to seed it. Then drop `--no-db`.
+Open http://127.0.0.1:8000/docs for the interactive API.
+
+### Try it with the demo systems
+
+Two small sample APIs live in `demo/`: MiniCRM (source) and MiniBilling (target).
+
+```bash
+uvicorn demo.minicrm:app --port 8001
+uvicorn demo.minibilling:app --port 8002
+```
+
+Then create an integration:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/integrations \
+  -H "Content-Type: application/json" \
+  -d '{"source_url": "http://127.0.0.1:8001/docs", "target_url": "http://127.0.0.1:8002/docs"}'
+```
+
+The AI writes the first mapping right away. Read it with
+`GET /api/integrations/{id}/report?format=markdown`.
+
+## How it works
+
+1. **Create:** give two URLs (a Swagger `/docs` page or the spec JSON itself). The app
+   fetches and parses both into systems, entities and fields.
+2. **Propose:** the LLM maps source fields to target fields. Each line has a transform,
+   a confidence score and a rationale. Lines under 0.7 confidence are flagged.
+3. **Review:** comment on the whole mapping or on one line, edit the mapping directly, or ask
+   the AI to **refine** it from the open comments. Every save is a version you can diff and
+   restore. Lines can be approved one by one.
+4. **Approve mapping:** code is generated from the mapping with Jinja2 templates. If the
+   mapping changes later, the code is regenerated.
+5. **Final approve / reject:** download a zip with `connector.py`, `test_connector.py`,
+   `mapping.json` and `REVIEW.md`.
+
+The **mapping (JSON)** is the source of truth; code is always generated from it.
+
+### Mapping lines
+
+| Kind | Transforms |
+|---|---|
+| 1 → 1 | `copy`, `lowercase`, `uppercase`, `strip`, `to_string`, `to_int`, `to_float`, `to_bool`, `date_format`, `map_values` |
+| 1 → many | `split` (e.g. `full_name` → `first_name` + `last_name`) |
+| many → 1 | `concat` |
+| 0 → 1 | `constant` |
+| rules | `case`: "if X then A, if Y then B, otherwise default" |
+
+Each line can also have a `condition` (apply the line only if it holds), and the mapping can
+have `filters` (skip records). Fields can stay unmapped. Only an unmapped **required** target
+field gives a warning.
+
+## API
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/api/integrations` | Create from two URLs (or inline specs) |
+| GET | `/api/integrations` · `/{id}` | List / details |
+| GET | `/api/integrations/{id}/systems` | Parsed source + target fields |
+| POST | `/api/integrations/{id}/propose` | AI writes the mapping |
+| GET / PUT | `/api/integrations/{id}/mapping` | Read / replace the mapping (+ validation) |
+| POST | `/api/integrations/{id}/preview` | Run the mapping on a sample record |
+| GET | `/api/integrations/{id}/report` | Review report (`?format=markdown`) |
+| GET / POST / PATCH | `/api/integrations/{id}/comments[/{cid}]` | Comments (overall or per line) |
+| POST / DELETE | `/api/integrations/{id}/mapping/lines/{line}/approve` | Approve one line |
+| POST | `/api/integrations/{id}/refine` | AI revises the mapping from open comments |
+| GET / POST | `/api/integrations/{id}/versions[/{n}[/restore]]` | Version history / restore |
+| POST | `/api/integrations/{id}/mapping/approve` | Approve mapping → generate code |
+| POST | `/api/integrations/{id}/generate` | Regenerate code |
+| POST | `/api/integrations/{id}/approve` · `/reject` | Final decision |
+| GET | `/api/integrations/{id}/download` | Zip of the generated files |
+| GET | `/health` | Health check (no auth) |
 
 ## Configuration
 
-### Which repository and database? `services.yaml`
+All settings come from environment variables (see [.env.example](.env.example)).
 
-Each service maps to its git repository (a local clone, or a git URL that is mirrored read-only into `.cache/repos`). Optionally it also maps to its MongoDB database:
+| Variable | Default | Meaning |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | none | Needed for the AI features |
+| `INTEGRATEAI_API_KEY` | none | If set, `/api` calls need the header `X-API-Key` |
+| `INTEGRATEAI_DB_URL` | `sqlite:///./integrateai.db` | Database |
+| `LLM_PROVIDER` / `LLM_MODEL` | `anthropic` / `claude-opus-5-5` | LLM choice |
+| `AUTO_PROPOSE` | `true` | AI proposes the mapping on create |
+| `INTEGRATEAI_TEMPLATE_DIR` | none | Your own Jinja2 templates (override the defaults) |
 
-```yaml
-services:
-  orders-service:
-    repo: https://github.com/your-org/orders-service.git
-    database:
-      uri_env: ORDERS_MONGO_URI          # the env variable holding the URI; secrets never go in this file
-      name: orders
-      allowed_collections: [orders, customers, payments]
-      masked_fields: [email, phone, cardNumber]
+## Project structure
+
+```
+integrateai/
+├── main.py         # entry point: uvicorn integrateai.main:app
+├── app.py          # app factory (settings, DB, routes, auth, error handling)
+├── config.py       # settings from environment variables
+├── observability.py# logging + safe error responses
+├── api/            # HTTP routes, request/response schemas, API-key check
+├── specs/          # fetch + parse OpenAPI specs into fields
+├── mapping/        # mapping model, transforms, validation, AI proposal
+├── review/         # comments, versions, AI refine, review report
+├── codegen/        # Jinja2 templates → connector + tests
+├── llm/            # LLM client interface + Anthropic provider
+└── store/          # SQLite / SQLAlchemy models
+demo/               # MiniCRM + MiniBilling sample APIs
+tests/              # pytest suite (LLM is mocked)
 ```
 
-For a one-off run without a registry entry, use `incidentpilot analyze --repo ../some-service --log app.log`. No database is used in that case.
+## Safety
 
-### Environment variables
+- Secrets come from environment variables only; nothing is hardcoded.
+- Generated code is never imported into the app. Every value written into it is escaped,
+  and the result is syntax-checked.
+- Internal errors return a generic message; details go to the server log only.
 
-See [.env.example](.env.example). Secrets are read only from the environment.
-
-| Variable | Purpose |
-|---|---|
-| `LLM_PROVIDER` | `anthropic` (default) or `openai` |
-| `LLM_MODEL` | Model id. Default `claude-opus-5-5` for Anthropic; required for OpenAI. |
-| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | Provider credentials. Instead of an Anthropic key you can run `ant auth login`. |
-| `OPENAI_BASE_URL` | Any OpenAI-compatible server: Azure OpenAI, Ollama, vLLM... |
-| `LLM_EFFORT` | Anthropic effort level (default `high`) |
-| `INCIDENTPILOT_MAX_TOOL_CALLS` | Tool budget per investigation (default 10) |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` | Email delivery. Skipped if host or sender is empty. |
-| `EMAIL_REVIEWERS`, `EMAIL_TEAM` | Comma-separated recipients of drafts and of approved reports |
-
-The full list is in [settings.py](src/incidentpilot/settings.py). Invalid values fail at startup with a clear message.
-
-## Evaluation
-
-[eval/run.py](eval/run.py) replays 10 seeded incidents from the demo service, each with a known culprit commit. In six of them a harmless commit touches the same file *after* the bug. That makes "blame the newest commit on the stack trace" wrong, so the agent has to read the diffs.
+## Tests
 
 ```bash
-python -m eval.run --mode baseline   # heuristic only, no LLM, free
-python -m eval.run --mode agent      # the full agent with your configured LLM (costs tokens)
+pytest -q
 ```
 
-| | Culprit ranked #1 | Culprit in top 3 | Root-cause file |
-|---|---|---|---|
-| Baseline heuristic (no LLM) | 40% | 100% | 100% |
-| Agent | run `--mode agent`; results are written to [eval/results.md](eval/results.md) | | |
+The LLM is replaced by a fake in all tests, so no API key is needed.
 
-## Project layout
+## Status
 
-```text
-skills/                     the agent's skills (SKILL.md + scripts)
-src/incidentpilot/
-  agent.py                  the tool-calling loop, budget, RCA validation, audit trail
-  llm/                      provider-neutral interface + Anthropic and OpenAI adapters
-  skills.py                 skill discovery and sandboxed script execution
-  git_tools.py              read-only git history, diffs and the suspect-commit heuristic
-  report.py                 report.md / investigation.json, approve / reject
-  notify.py                 SMTP email
-  workflow.py, cli.py       the use cases and the command line
-demo/                       the demo service with 10 seeded bugs, its logs and database seed
-eval/                       the evaluation harness
-tests/                      unit and end-to-end tests (no network: scripted LLM, mongomock, fake SMTP)
-```
-
-## Development
-
-```bash
-ruff check . && pytest --cov
-```
-
-CI runs lint, the tests (Linux and Windows, Python 3.11 to 3.13) and the baseline evaluation on every push.
-
-## Security
-
-- **Read-only by construction.** The agent has no write tools. The database skill rejects write and cross-collection operators, and you should still connect with a user that has only the `read` role.
-- **Logs, diffs and database documents are treated as untrusted data.** The system prompt says so. The worst a prompt injection can do is skew a draft that a human must approve.
-- **Data stays bounded.** Sensitive fields are masked before the model sees them. Results are size-limited. Skill processes do not inherit credentials.
+Done: spec parsing, mapping model, AI proposal, review loop, review report, code generation.
+Next: knowledge graph (memory of approved mappings), test runner + AI fix loop, background
+agent runs, demo eval, web UI. See [CLAUDE.md](CLAUDE.md) for the full plan.
