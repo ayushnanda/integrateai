@@ -172,7 +172,8 @@ def test_download_zip(client, integration_id):
     assert response.status_code == 200
     assert response.headers["content-type"] == "application/zip"
     archive = zipfile.ZipFile(io.BytesIO(response.content))
-    assert set(archive.namelist()) == {"connector.py", "test_connector.py", "mapping.json"}
+    assert set(archive.namelist()) == {"connector.py", "test_connector.py", "mapping.json", "REVIEW.md"}
+    assert archive.read("REVIEW.md").decode("utf-8").startswith("# Review:")
     assert json.loads(archive.read("mapping.json"))["source_entity"] == "Customer"
 
 

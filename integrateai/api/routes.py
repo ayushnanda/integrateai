@@ -8,6 +8,7 @@ import zipfile
 from collections.abc import Iterator
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import PlainTextResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -22,6 +23,7 @@ from integrateai.api.schemas import (
 )
 from integrateai.mapping import MappingError, MappingSet, sample_record, transform_record, validate_mapping
 from integrateai.review import service
+from integrateai.review.report import ReviewReport, build_report, render_markdown
 from integrateai.specs import SpecError, parse_openapi
 from integrateai.specs.fetch import SpecFetchError, fetch_spec
 from integrateai.store.models import Integration, IntegrationStatus
@@ -178,12 +180,25 @@ def download(integration_id: int, db: Session = Depends(get_db)) -> Response:
         archive.writestr("connector.py", integration.generated_code)
         archive.writestr("test_connector.py", integration.generated_tests or "")
         archive.writestr("mapping.json", json.dumps(integration.mapping, indent=2))
+        archive.writestr("REVIEW.md", render_markdown(build_report(integration)))
     filename = f"integration-{integration.id}.zip"
     return Response(
         buffer.getvalue(),
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@router.get("/integrations/{integration_id}/report", response_model=ReviewReport)
+def report(integration_id: int, request: Request, format: str = "json", db: Session = Depends(get_db)):
+    """Everything a reviewer needs in one place. `?format=markdown` for a readable document."""
+    integration = get_integration_or_404(integration_id, db)
+    result = build_report(integration, request.app.state.settings.low_confidence_threshold)
+    if format == "markdown":
+        return PlainTextResponse(render_markdown(result), media_type="text/markdown; charset=utf-8")
+    if format != "json":
+        raise HTTPException(422, "format must be json or markdown")
+    return result
 
 
 @router.post("/integrations/{integration_id}/preview", response_model=PreviewResponse)
