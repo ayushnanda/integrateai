@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import io
+import json
+import time
+import zipfile
 from collections.abc import Iterator
+from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -18,6 +23,7 @@ from integrateai.api.schemas import (
     PreviewResponse,
     Systems,
 )
+from integrateai.codegen import CodegenError, generate
 from integrateai.mapping import MappingError, MappingSet, sample_record, transform_record, validate_mapping
 from integrateai.specs import SystemSpec, parse_openapi
 from integrateai.store.models import Integration, IntegrationStatus, utcnow
@@ -117,6 +123,63 @@ def put_mapping(
     integration.audit_trail = [*integration.audit_trail, entry.model_dump(mode="json")]
     db.commit()
     return MappingResponse(mapping=payload, validation=report)
+
+
+@router.post("/integrations/{integration_id}/generate", response_model=IntegrationDetail)
+def generate_code(integration_id: int, request: Request, db: Session = Depends(get_db)) -> Integration:
+    """Render connector + tests from the saved mapping with the Jinja2 templates."""
+    integration = get_integration_or_404(integration_id, db)
+    if integration.mapping is None:
+        raise HTTPException(409, "integration has no mapping yet")
+    if integration.status == IntegrationStatus.RUNNING:
+        raise HTTPException(409, "integration is running")
+
+    settings = request.app.state.settings
+    mapping = MappingSet.model_validate(integration.mapping)
+    started = time.perf_counter()
+    try:
+        code = generate(
+            mapping,
+            *parse_systems(integration),
+            name=integration.name,
+            template_dir=Path(settings.template_dir) if settings.template_dir else None,
+        )
+    except CodegenError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+    entry = AuditEntry(
+        node="generate_code",
+        input_summary=f"{len(mapping.mappings)} mapping lines",
+        output_summary=f"connector {len(code.connector.splitlines())} lines, "
+                       f"tests {len(code.tests.splitlines())} lines",
+        duration_ms=round((time.perf_counter() - started) * 1000, 1),
+        at=utcnow(),
+    )
+    integration.generated_code = code.connector
+    integration.generated_tests = code.tests
+    integration.test_results = None  # new code, not yet tested
+    integration.audit_trail = [*integration.audit_trail, entry.model_dump(mode="json")]
+    db.commit()
+    return integration
+
+
+@router.get("/integrations/{integration_id}/download")
+def download(integration_id: int, db: Session = Depends(get_db)) -> Response:
+    """Connector, tests and the mapping they came from, as a zip."""
+    integration = get_integration_or_404(integration_id, db)
+    if not integration.generated_code:
+        raise HTTPException(409, "no generated code yet")
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("connector.py", integration.generated_code)
+        archive.writestr("test_connector.py", integration.generated_tests or "")
+        archive.writestr("mapping.json", json.dumps(integration.mapping, indent=2))
+    filename = f"integration-{integration.id}.zip"
+    return Response(
+        buffer.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.post("/integrations/{integration_id}/preview", response_model=PreviewResponse)

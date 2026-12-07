@@ -128,5 +128,57 @@ def test_preview_transform_failure_is_422(client, integration_id):
     assert "signup_date" in response.json()["detail"]
 
 
+def test_generate_stores_code_and_audit(client, integration_id):
+    client.put(f"/api/integrations/{integration_id}/mapping", json=mapping_json())
+
+    response = client.post(f"/api/integrations/{integration_id}/generate")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert "def transform(record):" in body["generated_code"]
+    assert "def test_transform_sample_record" in body["generated_tests"]
+    assert body["test_results"] is None
+    assert body["audit_trail"][-1]["node"] == "generate_code"
+
+
+def test_generate_without_mapping_is_409(client, integration_id):
+    assert client.post(f"/api/integrations/{integration_id}/generate").status_code == 409
+
+
+def test_generate_refusal_is_422(client, integration_id):
+    # Valid against the specs, but cannot handle the sample's ISO date.
+    mapping = mapping_json(mappings=[{
+        "sources": ["created"], "targets": ["signup_date"], "transform": "date_format",
+        "params": {"from_format": "%d/%m/%Y", "to_format": "date"},
+    }])
+    client.put(f"/api/integrations/{integration_id}/mapping", json=mapping)
+
+    response = client.post(f"/api/integrations/{integration_id}/generate")
+
+    assert response.status_code == 422
+    assert "sample record" in response.json()["detail"]
+
+
+def test_download_zip(client, integration_id):
+    import io
+    import json
+    import zipfile
+
+    client.put(f"/api/integrations/{integration_id}/mapping", json=mapping_json())
+    client.post(f"/api/integrations/{integration_id}/generate")
+
+    response = client.get(f"/api/integrations/{integration_id}/download")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/zip"
+    archive = zipfile.ZipFile(io.BytesIO(response.content))
+    assert set(archive.namelist()) == {"connector.py", "test_connector.py", "mapping.json"}
+    assert json.loads(archive.read("mapping.json"))["source_entity"] == "Customer"
+
+
+def test_download_without_code_is_409(client, integration_id):
+    assert client.get(f"/api/integrations/{integration_id}/download").status_code == 409
+
+
 def test_preview_without_mapping_is_409(client, integration_id):
     assert client.post(f"/api/integrations/{integration_id}/preview", json={}).status_code == 409

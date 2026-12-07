@@ -12,7 +12,17 @@ ENV_VARS = [
     "MAX_FIX_ATTEMPTS",
     "ANTHROPIC_API_KEY",
     "OPENAI_API_KEY",
+    "INTEGRATEAI_TEMPLATE_DIR",
 ]
+
+
+def test_template_dir(monkeypatch, tmp_path):
+    assert Settings.from_env().template_dir is None
+    monkeypatch.setenv("INTEGRATEAI_TEMPLATE_DIR", str(tmp_path))
+    assert Settings.from_env().template_dir == str(tmp_path)
+    monkeypatch.setenv("INTEGRATEAI_TEMPLATE_DIR", str(tmp_path / "missing"))
+    with pytest.raises(ConfigError, match="existing folder"):
+        Settings.from_env()
 
 
 @pytest.fixture(autouse=True)

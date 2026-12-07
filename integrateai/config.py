@@ -26,6 +26,8 @@ class Settings:
     run_timeout_seconds: int = 60
     max_fix_attempts: int = 3
     low_confidence_threshold: float = 0.7
+    # Optional folder of your own Jinja2 templates; files there override the defaults.
+    template_dir: str | None = None
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -40,11 +42,21 @@ class Settings:
             llm_model=os.environ.get("LLM_MODEL", DEFAULT_MODELS[provider]),
             run_timeout_seconds=_int_env("RUN_TIMEOUT_SECONDS", cls.run_timeout_seconds),
             max_fix_attempts=_int_env("MAX_FIX_ATTEMPTS", cls.max_fix_attempts),
+            template_dir=_dir_env("INTEGRATEAI_TEMPLATE_DIR"),
         )
 
     def api_key(self) -> str | None:
         """The configured provider's key, read fresh from the environment."""
         return os.environ.get(SUPPORTED_PROVIDERS[self.llm_provider]) or None
+
+
+def _dir_env(name: str) -> str | None:
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return None
+    if not os.path.isdir(raw):
+        raise ConfigError(f"{name} must be an existing folder, got {raw!r}")
+    return raw
 
 
 def _int_env(name: str, default: int) -> int:
